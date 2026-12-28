@@ -2,7 +2,7 @@
 
 恣肆是一个可以在本机运行的终端编程助手，也可以作为 TypeScript 库嵌入其他应用。它能读项目、改文件、跑命令，把任务拆给子助手，并在中断后接着工作。模型由你配置，工具、权限、记忆和会话由本机管理。
 
-**4.0.0**　[Windows x64 便携包](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.0/ZScode-4.0.0-Windows-x64.zip) · [源码包](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.0/ZScode-4.0.0-Source.zip) · [校验值](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.0/SHA256SUMS.txt) · [所有版本](https://github.com/jiananw666-jpg/ZScode/releases)
+**4.0.1**　[Windows x64 便携包](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.1/ZScode-4.0.1-Windows-x64.zip) · [源码包](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.1/ZScode-4.0.1-Source.zip) · [校验值](https://github.com/jiananw666-jpg/ZScode/releases/download/v4.0.1/SHA256SUMS.txt) · [所有版本](https://github.com/jiananw666-jpg/ZScode/releases)
 
 ![恣肆在终端中的起始界面](docs/terminal.png)
 
@@ -38,7 +38,7 @@ Set-Location -LiteralPath 'D:\Projects\demo'
 
 ![引用文件和查看工具调用的对话](docs/conversation.png)
 
-输入 `/` 或按 `Ctrl+P` 找命令，输入 `@` 逐级找文件。`Ctrl+J` 换行，`Ctrl+O` 展开工具详情，`Esc` 或 `Ctrl+C` 中断。默认在当前终端使用小型黑白标记，支持窄屏、浅色背景和纯文字模式。[交互图解](docs/interaction.md)
+输入 `/` 或按 `Ctrl+P` 找命令，输入 `@` 逐级找文件。`Ctrl+J` 换行，`Ctrl+O` 展开工具详情，`Esc` 或 `Ctrl+C` 中断。启动时自动让旧命令行离开当前视口，保留滚动历史。支持图像的 Windows Terminal 默认展示黑白人物线稿，窄屏和不支持图像的终端使用紧凑布局。[交互图解](docs/interaction.md)
 
 | 你想做什么 | 命令 |
 | --- | --- |
@@ -94,6 +94,6 @@ node src/cli.ts --doctor
 npm start
 ```
 
-Windows x64 和 WSL 中的 Alpine Linux x86_64 已分别通过 117 项回归。便携包面向 Windows x64。Linux 需自行准备系统命令与对应架构的依赖。普通 `npm test` 跳过需要显式指定工作树目录和公网访问的用例，完整命令见[验收记录](docs/verification.md)。
+Windows x64 和 WSL 中的 Alpine Linux x86_64 已分别通过 131 项回归。便携包面向 Windows x64。Linux 需自行准备系统命令与对应架构的依赖。普通 `npm test` 跳过需要显式指定工作树目录和公网访问的用例，完整命令见[验收记录](docs/verification.md)。
 
 [架构与工具清单](docs/architecture.md) · [扩展、SDK 和工作流示例](docs/extensions.md) · [测试与验收](docs/verification.md) · [组件来源](docs/components.md) · [项目约定](AGENTS.md)

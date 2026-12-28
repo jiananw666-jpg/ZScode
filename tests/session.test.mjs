@@ -318,11 +318,17 @@ test("黑白启动页按可用空间布局，纯文本和未知终端不会收�
   assert.equal(deskSize(80, 24, false), "mini")
   assert.equal(deskSize(40, 16, false), "text")
   assert.ok(canDraw(false, { WT_SESSION: "yes" }))
+  assert.ok(canDraw(false, {}, true))
+  assert.ok(!canDraw(false, { SSH_CONNECTION: "fixture" }, true))
+  assert.ok(!canDraw(false, { TERM_PROGRAM: "vscode" }, true))
   assert.ok(canDraw(false, { ZSCODE_ART: "sixel" }))
   for (const env of [
     {},
     { WT_SESSION: "yes", ZSCODE_ART: "text" },
     { WT_SESSION: "yes", TMUX: "1" },
+    { WT_SESSION: "yes", TERM: "screen-256color" },
+    { WT_SESSION: "yes", TERM: "tmux-256color" },
+    { WT_SESSION: "yes", SSH_TTY: "/dev/pts/1" },
     { WT_SESSION: "yes", TERM_PROGRAM: "vscode" },
   ])
     assert.ok(!canDraw(false, env))

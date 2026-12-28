@@ -987,6 +987,9 @@ async function interactive(args: Args, config: Config) {
       await app.reset(args.resume)
       renderRecord(term, app)
     } else if (!args.prompt) term.start()
+    // 开屏和恢复会话后即可编辑，扩展和启动钩子就绪后再处理首条消息。
+    const readTask = () => term.input("❯ ", "输入任务，或用 @ 引用文件", true)
+    let initial = args.prompt || readTask()
     await app.initialize()
     for (const skill of app.extensions.names())
       if (!palette.includes("/" + skill)) palette.push("/" + skill)
@@ -1014,10 +1017,8 @@ async function interactive(args: Args, config: Config) {
       }
     }, 500)
     taskTimer.unref()
-    let initial = args.prompt
     for (;;) {
-      const value =
-        initial || waiting.shift() || (await term.input("❯ ", "输入任务，或用 @ 引用文件", true))
+      const value = await (initial || waiting.shift() || readTask())
       initial = ""
       if (value === null) break
       const text = value.trim()

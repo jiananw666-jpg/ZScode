@@ -92,11 +92,17 @@ function sixel(mask: Mask, width: number, height: number, light: boolean) {
 }
 
 export const entrance = [0, 65, 130, 195, 260, 325, 390, 455]
-export function canDraw(plain: boolean, env = process.env) {
+export function canDraw(plain: boolean, env = process.env, localWindowsTTY = false) {
   if (plain || env.ZSCODE_ART === "text" || env.TMUX || env.STY) return false
   if (env.ZSCODE_ART === "sixel") return true
   return (
-    !!env.WT_SESSION && !env.VSCODE_PID && !env.TERM_PROGRAM?.match(/vscode|jetbrains|wezterm/i)
+    (!!env.WT_SESSION || (localWindowsTTY && !env.TERM_PROGRAM)) &&
+    !env.VSCODE_PID &&
+    !env.SSH_TTY &&
+    !env.SSH_CLIENT &&
+    !env.SSH_CONNECTION &&
+    !env.TERM_PROGRAM?.match(/vscode|jetbrains|wezterm/i) &&
+    !env.TERM?.match(/^(screen|tmux)(-|$)/i)
   )
 }
 
