@@ -21,7 +21,10 @@ test("从上级启动时排除用户配置及私人目录，公开项目仍可�
   writeFileSync(join(f.project, ".other-app.json"), "ZS_PRIVATE_VALUE")
   await assert.rejects(app.call("Read", { file_path: "我的设置[1]/note.txt" }), /项目范围/)
   writeFileSync(join(f.project, "public.txt"), "Public notes")
-  assert.deepEqual((await app.call("Grep", { pattern: "ZS_PRIVATE_VALUE", glob: "**/*" })).matches, [])
+  assert.deepEqual(
+    (await app.call("Grep", { pattern: "ZS_PRIVATE_VALUE", glob: "**/*" })).matches,
+    []
+  )
   const files = await app.call("Glob", { pattern: "**/*" })
   assert.equal(files.matches.length, 1)
   assert.match(files.matches[0], /public\.txt/)
@@ -84,7 +87,9 @@ test("后台子助手只读，运行中拒绝重复派发，支持停止和状�
     interactive: true,
     complete: async ({ tools, signal }) => {
       assert.equal(
-        tools.some((tool) => ["Write", "PowerShell", "Workflow", "Agent"].includes(tool.function.name)),
+        tools.some((tool) =>
+          ["Write", "PowerShell", "Workflow", "Agent"].includes(tool.function.name)
+        ),
         false
       )
       entered()
@@ -94,7 +99,11 @@ test("后台子助手只读，运行中拒绝重复派发，支持停止和状�
     },
   })
   t.after(() => engine.close())
-  const job = await engine.call("Agent", { name: "测试中断", prompt: "等待", run_in_background: true })
+  const job = await engine.call("Agent", {
+    name: "测试中断",
+    prompt: "等待",
+    run_in_background: true,
+  })
   await ready
   await assert.rejects(engine.call("SendMessage", { to: job.id, message: "冲突" }), /空闲/)
   assert.equal((await engine.call("TaskStop", { task_id: job.id })).status, "stopped")
@@ -181,7 +190,86 @@ test("自动审批执行项目编辑、实际 Git 查询、只读命令和显式
   assert.match(await run("node --test check.test.mjs"), /AUTO_OK/)
   assert.deepEqual(requests, [])
 })
-test("自动审批只接受清单中的单条命令，越界读、删除、联网、写重定向、拼接和未知脚本仍需确认", async (t) => {
+test("目录列表允许 -Force 和属性投影，脚本、额外管道与越界路径仍需审批", async (t) => {
+  const f = fresh()
+  const cfg = localConfig(f.dir, "http://127.0.0.1:1", "auto")
+  let prompts = 0
+  const app = new Engine(cfg, f.project, {
+    interactive: true,
+    events: {
+      confirm: async () => {
+        prompts++
+        return false
+      },
+    },
+  })
+  t.after(() => app.close())
+  writeFileSync(join(f.project, "项目说明.txt"), "仅列文件名，不输出内容")
+  const run = (command) => app.call("PowerShell", { command })
+  for (const command of [
+    "Get-ChildItem -Force | Select-Object Mode,Name",
+    "get-childitem . -force|select-object -Property Name, Length, LastWriteTime",
+    "Get-ChildItem -Name -Force",
+  ]) {
+    const { stdout } = await run(command)
+    assert.match(stdout, /项目说明\.txt/)
+    assert.doesNotMatch(stdout, /仅列文件名/)
+  }
+  assert.equal(prompts, 0)
+  const blocked = [
+    "Get-ChildItem ../ | Select-Object Name",
+    "Get-ChildItem -Force | Select-Object Mode,Name | Out-File bad.txt",
+    "Get-ChildItem -Force | Select-Object Name; Get-Date",
+    "Get-ChildItem -Force | Select-Object @{Name='X';Expression={Get-Date}}",
+    "Get-ChildItem -Force | Select-Object Name\nGet-Date",
+    "Get-ChildItem -Force | Select-Object -ExpandProperty Target",
+    "Get-ChildItem -Force | Select-Object Name,Secret",
+    "Get-Content 项目说明.txt | Select-Object Name",
+  ]
+  for (const command of blocked) await assert.rejects(run(command), /未授权/, command)
+  assert.equal(prompts, blocked.length)
+  assert.equal(existsSync(join(f.project, "bad.txt")), false)
+})
+test("免确认适用脚本、文件和会话任务，显式禁用、路径检查与只读模式仍有效", async (t) => {
+  const f = fresh()
+  const cfg = localConfig(f.dir, "http://127.0.0.1:1", "bypassPermissions")
+  let prompts = 0
+  const app = new Engine(cfg, f.project, {
+    interactive: true,
+    denied: ["WebSearch"],
+    events: {
+      confirm: async () => {
+        prompts++
+        return false
+      },
+      ask: async () => "中文",
+    },
+  })
+  t.after(() => app.close())
+  const run = (command) => app.call("PowerShell", { command })
+  await app.call("Write", { file_path: "one.txt", content: "test" })
+  assert.match((await run("Get-ChildItem -Force | Select-Object Mode,Name")).stdout, /one\.txt/)
+  await run("Set-Content -LiteralPath two.txt -Value ok; Remove-Item -LiteralPath one.txt")
+  assert.equal(existsSync(join(f.project, "one.txt")), false)
+  assert.equal(readFileSync(join(f.project, "two.txt"), "utf8").trim(), "ok")
+  await assert.rejects(app.call("Read", { file_path: "../denied.txt" }), /项目范围/)
+  await assert.rejects(app.call("WebSearch", { query: "test" }), /不允许/)
+  const a = await app.call("ScheduleWakeup", { delay_seconds: 60, reason: "test" })
+  await app.call("CronDelete", { id: a.id })
+  assert.equal(
+    (await app.call("AskUserQuestion", { question: "用什么语言？" })).answers[0].answer,
+    "中文"
+  )
+  await app.togglePlan()
+  await assert.rejects(run("Get-Location"), /不允许/)
+  await assert.rejects(app.call("ExitPlanMode", { plan: "完成" }), /只读规划/)
+  await app.togglePlan()
+  assert.equal(app.mode, "bypassPermissions")
+  await app.reset()
+  assert.equal(app.mode, "bypassPermissions")
+  assert.equal(prompts, 0)
+})
+test("自动审批遇到越界读、删除、联网、写重定向、拼接和未知脚本仍需确认", async (t) => {
   const f = fresh(),
     cfg = localConfig(f.dir, "http://127.0.0.1:1", "auto")
   let count = 0
