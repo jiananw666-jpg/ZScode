@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
+import { pathToFileURL } from "node:url"
 import { ROOT, official } from "../src/config.ts"
 import { fileToken, filterCommands, insertFile, listFiles } from "../src/terminal-completion.ts"
-import { commandHints, Terminal, printable, welcome, width } from "../src/terminal.ts"
+import { commandHints, Terminal, printable, welcome, width, wrap } from "../src/terminal.ts"
 import { fresh } from "./helpers.mjs"
 
 const example = () => fresh(join(ROOT, ".test-home", "ui"))
@@ -77,31 +79,35 @@ test("只列所在层级的可见项目文件，拒绝越界和配置目录", as
 })
 
 // 只在此测试文件的进程内替换两个流，使用真实按键解析器，所有事件和环境在结束时恢复。
-function session(t, access = true) {
+function session(
+  t,
+  { access = true, start = true, motion = false, env = {}, cols = 80, rows = 24, tty = false } = {}
+) {
   const { project, dir } = example()
   const stdin = new PassThrough(),
     stdout = new PassThrough()
   stdin.setRawMode = stdin.unref = () => stdin
-  stdout.columns = 80
-  stdout.rows = 24
+  stdin.isTTY = stdout.isTTY = tty
+  stdout.columns = cols
+  stdout.rows = rows
   let output = ""
   stdout.on("data", (part) => {
     output += part
   })
   const saved = ["stdin", "stdout"].map((key) => Object.getOwnPropertyDescriptor(process, key))
-  const env = process.env
+  const savedEnv = process.env
   Object.defineProperty(process, "stdin", { value: stdin, configurable: true })
   Object.defineProperty(process, "stdout", { value: stdout, configurable: true })
-  process.env = { TERM: "xterm-256color", WT_SESSION: "fixture" }
+  process.env = { TERM: "xterm-256color", WT_SESSION: "fixture", ...env }
   let term
   t.after(() => {
     term?.close()
-    process.env = env
+    process.env = savedEnv
     Object.defineProperty(process, "stdin", saved[0])
     Object.defineProperty(process, "stdout", saved[1])
   })
   term = new Terminal(
-    { ...config, dir },
+    { ...config, dir, motion },
     () => project,
     () => "default",
     Object.keys(commandHints),
@@ -109,20 +115,242 @@ function session(t, access = true) {
     () => 0,
     () => access
   )
-  term.start()
-  assert.doesNotMatch(output, /\x1bP|\x1b\[\?1049h/)
+  if (start) term.start()
+  function raw() {
+    const result = output
+    output = ""
+    return result
+  }
   return {
     term,
     project,
     input: () => term.input("❯ ", "输入任务", true),
     key: (text) => stdin.write(text),
-    take: () => {
-      const result = printable(output)
-      output = ""
-      return result
+    raw,
+    take: () => printable(raw()),
+    resize: (cols, rows) => {
+      stdout.columns = cols
+      stdout.rows = rows
+      stdout.emit("resize")
     },
   }
 }
+
+test("命令行开屏后立即输入的第一条命令不会被初始化吞掉", () => {
+  const { env, project } = example()
+  const cli = pathToFileURL(join(ROOT, "src", "cli.ts")).href
+  // 在第一轮微任务中打字，避免测试依赖机器的启动速度或远端服务。
+  const run = [
+    'import { PassThrough } from "node:stream"',
+    'const input = new PassThrough()',
+    'input.setRawMode = input.unref = () => input',
+    'input.isTTY = process.stdout.isTTY = true',
+    'Object.defineProperty(process, "stdin", { value: input })',
+    'const write = process.stdout.write.bind(process.stdout)',
+    'process.stdout.write = (chunk) => {',
+    '  if (String(chunk).includes("恣肆 ZScode")) queueMicrotask(() => input.write("/exit\\r"))',
+    '  return write(chunk)',
+    '}',
+    'process.argv.push("cli.ts", "--dangerously-skip-permissions", "--no-session-persistence")',
+    'await import(' + JSON.stringify(cli) + ')',
+  ].join("\n")
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", run], {
+    env: { ...env, ZSCODE_API_KEY: "test-storage-only", ZSCODE_BASE_URL: "http://127.0.0.1:1" },
+    cwd: project,
+    encoding: "utf8",
+    timeout: 10000,
+    windowsHide: true,
+  })
+  assert.equal(child.status, 0, child.stderr || child.error?.message)
+  assert.match(child.stdout, /已退出恣肆/)
+})
+
+test("终端能力分段返回，只有独立的 4 表示可绘图，不丢掉首个中文输入", async (t) => {
+  const { term, key, raw, input } = session(t, { tty: true })
+  const answer = input()
+  assert.match(raw(), /\x1b\[c/)
+  key("你\x1b[?61;4;6;7;14;")
+  key("21;22;23;24;28;32;42;52c好")
+  const screen = raw()
+  assert.equal(screen.match(/\x1bP/g)?.length, 2)
+  assert.match(screen, /你好/)
+  key("\r")
+  assert.equal(await answer, "你好")
+  term.begin()
+  assert.match(raw(), /\x1b\[\?1049l\x1b\[2J/)
+})
+
+test("本地窗口即使没有 WT_SESSION，也要等终端明确报告绘图能力才显示图像", async (t) => {
+  const { input, key, raw } = session(t, { tty: true, env: { WT_SESSION: "" } })
+  const answer = input()
+  const before = raw()
+  assert.doesNotMatch(before, /\x1bP/)
+  if (process.platform === "win32") {
+    assert.match(before, /\x1b\[c/)
+    key("\x1b[?61;4;22c")
+    assert.match(raw(), /\x1bP/)
+  } else assert.match(before, /恣肆 ZScode/)
+  key("你好\r")
+  assert.equal(await answer, "你好")
+})
+
+test("旧版控制台没有图像能力时保留紧凑首屏，支持状态和路径提示", async (t) => {
+  const { key, input, raw } = session(t, { tty: true })
+  const answer = input()
+  key("\x1b[?61;6;7;21;22;23;24;28;32;42c")
+  const screen = raw()
+  assert.match(screen, /恣肆 ZScode.*项目.*Ctrl\+P.*输入任务/s)
+  assert.doesNotMatch(screen, /\x1bP|61;6/)
+  key("/status\r")
+  assert.equal(await answer, "/status")
+})
+
+test("无响应时用文字，迟到的回包不覆盖对话，也不会进入下一条指令", async (t) => {
+  const { term, key, input, raw } = session(t, { tty: true })
+  const first = input()
+  key("保留草稿")
+  await wait(180)
+  const screen = raw()
+  assert.match(screen, /恣肆 ZScode.*保留草稿/s)
+  assert.doesNotMatch(screen, /\x1bP/)
+  key("\r")
+  assert.equal(await first, "保留草稿")
+  term.begin()
+  const second = input()
+  raw()
+  key("试\x1b[?61;4;22c试\r")
+  assert.equal(await second, "试试")
+  assert.doesNotMatch(raw(), /\x1bP|\x1b\[2J/)
+})
+
+test("扩展启动告警保留在对话，首屏草稿可继续编辑且不被迟到的回包覆盖", async (t) => {
+  const { term, key, input, raw } = session(t, { tty: true })
+  const answer = input()
+  key("保留")
+  raw()
+  term.warn("示例扩展启动失败")
+  key("\x1b[?61;4;22c草稿")
+  const screen = raw()
+  assert.match(screen, /\x1b\[\?1049l.*示例扩展启动失败.*保留草稿/s)
+  assert.doesNotMatch(screen, /\x1bP/)
+  key("\r")
+  assert.equal(await answer, "保留草稿")
+})
+
+test("能力探测期间可立即提交，随后没有动画或延时清屏", async (t) => {
+  const { term, key, input, raw } = session(t, { tty: true, motion: true })
+  const answer = input()
+  key("直接开始\r")
+  assert.equal(await answer, "直接开始")
+  term.begin()
+  raw()
+  key("\x1b[?61;4;22c")
+  await wait(180)
+  assert.doesNotMatch(raw(), /\x1bP|\x1b\[2J/)
+})
+
+test("支持图像时保留可独立阅读的标题与路径，筛选命令只在打开时重排一次", async (t) => {
+  const { term, key, input, raw, resize } = session(t, {
+    cols: 119,
+    rows: 23,
+    env: { ZSCODE_ART: "sixel" },
+  })
+  const answer = input()
+  const intro = raw()
+  assert.match(intro, /\x1b\[2J.*\x1b\[\?1049h/s)
+  assert.equal(intro.match(/\x1bP/g)?.length, 2)
+  const text = printable(intro.replace(/\x1bP.*?\x1b\\/gs, ""))
+  assert.match(text, /ZScode.*项目.*\/resume.*Ctrl\+P.*Ctrl\+J/s)
+  key("/")
+  assert.ok((raw().match(/\x1bP/g)?.length ?? 0) <= 2)
+  key("model")
+  assert.doesNotMatch(raw(), /\x1bP|\x1b\[2J/)
+  key("\r")
+  assert.equal(await answer, "/model")
+  term.begin()
+  term.user("检查目录")
+  assert.match(raw(), /\x1b\[\?1049l\x1b\[2J.*ZScode.*检查目录/s)
+  term.begin()
+  assert.equal(raw(), "")
+  resize(50, 18)
+  const narrow = printable(raw())
+  assert.match(narrow, /ZScode.*检查目录/s)
+  assert.equal(narrow.match(/─/g)?.length, 49)
+  resize(42, 12)
+  assert.doesNotMatch(raw(), /─/)
+  resize(119, 23)
+  const resized = raw()
+  assert.match(resized, /检查目录/)
+  assert.doesNotMatch(resized, /\x1bP|\x1b\[\?1049h|\x1b\[3J/)
+})
+
+test("图像首屏播放中可直接提交，进入对话后不会补画剩余帧", async (t) => {
+  const { term, key, input, raw } = session(t, { motion: true, env: { ZSCODE_ART: "sixel" } })
+  const answer = input()
+  assert.match(raw(), /\x1bP/)
+  key("立即开始\r")
+  assert.equal(await answer, "立即开始")
+  term.begin()
+  raw()
+  await wait(500)
+  assert.equal(raw(), "")
+})
+
+test("文字首屏同样隔离旧提示，窄屏缩放、筛选和返回不会带出旧画面", async (t) => {
+  const { term, key, input, raw, resize } = session(t, { env: { ZSCODE_ART: "text" } })
+  const answer = input()
+  resize(42, 12)
+  key("/mode")
+  key("\x15")
+  resize(80, 24)
+  key("你好\r")
+  assert.equal(await answer, "你好")
+  term.begin()
+  const out = raw()
+  assert.match(out, /\x1b\[2J.*\x1b\[\?1049h.*ZScode.*\x1b\[\?1049l\x1b\[2J/s)
+  assert.doesNotMatch(out, /\x1bP|\x1b\[3J/)
+})
+
+for (const resume of [false, true])
+  test((resume ? "恢复会话" : "直接提问") + "和首次工作目录确认均从干净视口开始", async (t) => {
+    const { term, key, raw } = session(t, { start: false })
+    const trust = term.approve("确认工作目录", "示例项目")
+    assert.match(raw(), /\x1b\[2J.*确认工作目录/s)
+    key("y\r")
+    assert.equal(await trust, true)
+    term.begin(resume)
+    const out = raw()
+    assert.match(out, /\x1b\[2J.*ZScode/s)
+    assert.doesNotMatch(out, /\x1bP|\x1b\[3J|\x1b\[\?1049/)
+  })
+
+test("无障碍输入、流式回复和缩放均不输出转义序列", async (t) => {
+  const { term, key, raw, resize, input } = session(t, { env: { ZSCODE_READER: "1" } })
+  const answer = input()
+  key("一三\x1b[D二\r")
+  assert.equal(await answer, "一二三")
+  term.begin()
+  term.append("分片")
+  resize(42, 12)
+  term.append("回复")
+  term.finishReply()
+  const out = raw()
+  assert.equal(out.match(/分片/g)?.length, 1)
+  assert.match(out, /分片回复/)
+  assert.doesNotMatch(out, /\x1b/)
+})
+
+test("中文换行保留前后引号和句末标点，原文、代码和显式换行保持完整", () => {
+  assert.deepEqual(wrap("先检查，后提交。", 6, true), ["先检", "查，后", "提交。"])
+  assert.deepEqual(wrap("确认“好”", 5, true), ["确认", "“好”"])
+  assert.deepEqual(wrap("先检查，后提交。", 6), ["先检查", "，后提", "交。"])
+  const sentence = "先检查《快速指南》，再运行 npm test。\r\n运行成功！"
+  for (let cap = 8; cap < 60; cap++) {
+    const rows = wrap(sentence, cap, true)
+    assert.equal(rows.join(""), sentence.replace("\r\n", ""))
+    assert.ok(rows.every((row) => width(row) <= cap && !/^[，。！》]|《$/u.test(row)))
+  }
+})
 
 test("筛选无结果有反馈，Esc 只收起，中文草稿能换行和重绘", async (t) => {
   const { key, input, take } = session(t)
@@ -159,7 +387,7 @@ test("目录逐级补全，回车选中文件不会提前提交", async (t) => {
 })
 
 test("关闭文件候选后不展示目录内容", async (t) => {
-  const { project, input, key, take } = session(t, false)
+  const { project, input, key, take } = session(t, { access: false })
   writeFileSync(join(project, "hidden.txt"), "sample")
   const answer = input()
   key("@")
