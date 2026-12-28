@@ -1,5 +1,5 @@
 {
-  "version": "3.0.0",
+  "version": "3.0.1",
   "platform": "Windows x64",
   "runtime": "Node.js 24.14.0",
   "source": "scripts/verify.ps1 -WorktreeRoot <approved-folder> -Web",
@@ -38,6 +38,9 @@
     "后台子助手只读，运行中拒绝重复派发，支持停止和状态查询",
     "退出切换会话时清空会话内的计时记录，切换工作树前拦截未完任务",
     "审查时真实拦截写请求，正常任务恢复原来的工具集",
+    "自动审批执行项目编辑、实际 Git 查询、只读命令和显式 Node 单测，未弹确认",
+    "自动审批只接受清单中的单条命令，越界读、删除、联网、写重定向、拼接和未知脚本仍需确认",
+    "同一轮明确拒绝后不再追问，下一轮仍可重新决定，手动模式保持审批",
     "全新目录启动，便携版在最小系统路径下正常运行",
     "多次启动保留偏好、凭证、历史与自定义规范，支持两个模型简称",
     "交互流式输出与工具参数增量，多轮真实调用，规则全文逐次发送",
@@ -47,6 +50,10 @@
     "旧版恣肆记录按项目和会话 ID 显式恢复，只导入文本",
     "笑眼像素版 · 8 帧、暗色浅色、窄窗口和无色终端",
     "损坏的设置明确报错，旧文件保持不变",
+    "模型提问离线读取会话设置，切换后立即更新，复合任务仍然发往模型",
+    "命令行别名修正并离线返回 JSON，不产生模型用量",
+    "终端宽度按字形计，窄屏标题、双宽文字、换行、历史和命令列表相容",
+    "单次命令仅在已信任的目录自动落盘，明确手动与受限模式仍有效",
     "工具注册表与 25 项验收清单一一对应",
     "Read, Write, Edit · 实际创建并回读中文与换行，拒绝并发覆盖",
     "NotebookEdit · 增改删单元，移除失效输出并保留元数据",
@@ -65,6 +72,29 @@
     "公开网页实测 · WebFetch",
     "核对成功执行清单"
   ],
+  "serviceCheck": {
+    "source": "scripts/service-check.mjs --live",
+    "selected": "deepseek-flash",
+    "tests": [
+      {
+        "name": "models",
+        "ok": true,
+        "pro": true,
+        "flash": true
+      },
+      {
+        "name": "model",
+        "ok": true,
+        "model": "deepseek-flash",
+        "tokens": 15
+      },
+      {
+        "name": "WebSearch",
+        "ok": true,
+        "count": 2
+      }
+    ]
+  },
   "liveSample": {
     "source": "scripts/live-smoke.mjs --agent --web --chat",
     "model": "deepseek-v4-pro",
@@ -115,31 +145,31 @@
     "replies": [
       {
         "model": "deepseek-v4-pro",
-        "input": 1612,
+        "input": 1648,
         "output": 44,
         "full": true
       },
       {
         "model": "deepseek-v4-pro",
-        "input": 1697,
+        "input": 1733,
         "output": 7,
         "full": true
       },
       {
         "model": "deepseek-v4-pro",
-        "input": 1720,
+        "input": 1756,
         "output": 2,
         "full": true
       },
       {
         "model": "deepseek-v4-pro",
-        "input": 1869,
-        "output": 78,
+        "input": 1905,
+        "output": 46,
         "full": true
       },
       {
         "model": "deepseek-v4-pro",
-        "input": 1980,
+        "input": 1984,
         "output": 7,
         "full": true
       }
