@@ -1,5 +1,5 @@
 {
-  "version": "4.0.0",
+  "version": "4.0.1",
   "platforms": [
     {
       "system": "Windows x64",
@@ -12,8 +12,8 @@
       "command": "ZSCODE_TEST_WORKTREE_ROOT=<approved-folder> ZSCODE_TEST_WEB=1 npm run verify"
     }
   ],
-  "count": 117,
-  "pass": 117,
+  "count": 131,
+  "pass": 131,
   "fail": 0,
   "skipped": 0,
   "checks": [
@@ -125,6 +125,20 @@
     "命令先匹配名称前缀，也可按中文提示筛选，不改写完整命令或自由参数",
     "文件引用与发送语法一致，保留句首、空格、中文路径及八个引用上限",
     "只列所在层级的可见项目文件，拒绝越界和配置目录",
+    "命令行开屏后立即输入的第一条命令不会被初始化吞掉",
+    "终端能力分段返回，只有独立的 4 表示可绘图，不丢掉首个中文输入",
+    "本地窗口即使没有 WT_SESSION，也要等终端明确报告绘图能力才显示图像",
+    "旧版控制台没有图像能力时保留紧凑首屏，支持状态和路径提示",
+    "无响应时用文字，迟到的回包不覆盖对话，也不会进入下一条指令",
+    "扩展启动告警保留在对话，首屏草稿可继续编辑且不被迟到的回包覆盖",
+    "能力探测期间可立即提交，随后没有动画或延时清屏",
+    "支持图像时保留可独立阅读的标题与路径，筛选命令只在打开时重排一次",
+    "图像首屏播放中可直接提交，进入对话后不会补画剩余帧",
+    "文字首屏同样隔离旧提示，窄屏缩放、筛选和返回不会带出旧画面",
+    "直接提问和首次工作目录确认均从干净视口开始",
+    "恢复会话和首次工作目录确认均从干净视口开始",
+    "无障碍输入、流式回复和缩放均不输出转义序列",
+    "中文换行保留前后引号和句末标点，原文、代码和显式换行保持完整",
     "筛选无结果有反馈，Esc 只收起，中文草稿能换行和重绘",
     "目录逐级补全，回车选中文件不会提前提交",
     "关闭文件候选后不展示目录内容",
@@ -201,7 +215,7 @@
       "replies": [
         {
           "model": "deepseek-flash",
-          "input": 5807,
+          "input": 5821,
           "output": 38,
           "full": true,
           "tools": 38,
@@ -209,7 +223,7 @@
         },
         {
           "model": "deepseek-flash",
-          "input": 6126,
+          "input": 6140,
           "output": 1,
           "full": true,
           "tools": 38,
@@ -217,15 +231,15 @@
         },
         {
           "model": "deepseek-flash",
-          "input": 6155,
-          "output": 72,
+          "input": 6169,
+          "output": 40,
           "full": true,
           "tools": 38,
           "stream": true
         },
         {
           "model": "deepseek-flash",
-          "input": 6260,
+          "input": 6242,
           "output": 7,
           "full": true,
           "tools": 38,
@@ -306,15 +320,15 @@
         },
         {
           "model": "deepseek-v4-pro",
-          "input": 5827,
-          "output": 57,
+          "input": 5840,
+          "output": 46,
           "full": true,
           "tools": 38,
           "stream": true
         },
         {
           "model": "deepseek-v4-pro",
-          "input": 5917,
+          "input": 5919,
           "output": 7,
           "full": true,
           "tools": 38,
