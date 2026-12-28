@@ -20,7 +20,7 @@ try {
     } else { 'node.exe' }
     & .\win-build.cmd
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-    & $runtime --test --test-concurrency=1 tests/guardrails.test.mjs tests/session.test.mjs tests/tools.test.mjs
+    & $runtime --test --test-concurrency=1 tests/*.test.mjs
     $code = $LASTEXITCODE
 } finally {
     Pop-Location

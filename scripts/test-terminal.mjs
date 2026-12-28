@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { writeFileSync, mkdirSync, readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { ROOT } from "../src/config.ts"
+import { canDraw } from "../src/portrait.ts"
 import { fresh, fixture, call, reply } from "../tests/helpers.mjs"
 
 const { folder, dir, env } = fresh()
@@ -27,6 +28,10 @@ const server = await fixture(async (body) => {
     return reply("工具回传成功 " + message.content.slice(0, 200))
   }
   if (message.content === "你好") return reply("你好，我是恣肆。今天想从哪里开始？")
+  if (message.content === "列出文件")
+    return reply(null, [
+      call("PowerShell", { command: "Get-ChildItem -Force | Select-Object Mode,Name" }),
+    ])
   if (message.content === "看看这个项目怎么启动")
     return reply(null, [call("Read", { file_path: "README.md" })])
   if (message.content === "慢速") {
@@ -62,7 +67,9 @@ writeFileSync(
     baseURL: server.url,
     model,
     theme: has("light") ? "light" : "dark",
-    permissions: { defaultMode: has("manual") ? "default" : "auto" },
+    permissions: {
+      defaultMode: has("manual") ? "default" : has("bypass") ? "bypassPermissions" : "auto",
+    },
   })
 )
 const work = join(folder, "恣肆示例项目", "星月工作室", "笔记编辑器")
@@ -71,7 +78,10 @@ writeFileSync(join(work, "readme.txt"), "local-765")
 writeFileSync(join(work, "README.md"), "运行 npm run dev，然后打开 http://localhost:5173。")
 if (!has("first")) {
   mkdirSync(join(dir, "trusted"))
-  writeFileSync(join(dir, "trusted", createHash("sha256").update(work).digest("hex") + ".txt"), work)
+  writeFileSync(
+    join(dir, "trusted", createHash("sha256").update(work).digest("hex") + ".txt"),
+    work
+  )
 }
 delete env.NO_COLOR
 delete env.ZSCODE_MOTION
@@ -83,17 +93,22 @@ env.FOREIGN_BASE_URL = "http://127.0.0.1:1"
 env.FOREIGN_AUTH_TOKEN = "not-the-test-value"
 if (has("still")) env.ZSCODE_MOTION = "0"
 if (has("plain")) env.NO_COLOR = "1"
+env.ZSCODE_ART = has("text") ? "text" : has("sixel") || canDraw(false) ? "sixel" : "text"
 const launcher = has("global")
   ? join(process.env.USERPROFILE, ".local", "bin", "ZScode.cmd")
   : join(ROOT, "ZScode.cmd")
 try {
-  const child = spawn(env.COMSPEC, ["/d", "/c", launcher], {
-    cwd: work,
-    env,
-    stdio: "inherit",
-    timeout: 130000,
-    windowsHide: true,
-  })
+  const child = spawn(
+    env.COMSPEC,
+    ["/d", "/c", launcher, ...(has("skip") ? ["--dangerously-skip-permissions"] : [])],
+    {
+      cwd: work,
+      env,
+      stdio: "inherit",
+      timeout: 130000,
+      windowsHide: true,
+    }
+  )
   const [code] = await once(child, "close")
   console.log(
     "Test",

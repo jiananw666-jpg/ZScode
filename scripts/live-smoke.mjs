@@ -13,7 +13,8 @@ const rules = readFileSync(join(ROOT, "rules", "coding.md"), "utf8").trim()
 const config = {
   ...original,
   dir,
-  model: modelFor(official, "pro"),
+  settings: {},
+  model: modelFor(official, process.argv.includes("--flash") ? "flash" : "pro"),
   mode: "default",
   maxTokens: 180,
   rules,
@@ -25,8 +26,11 @@ const app = new Engine(config, project, {
   persist: false,
   interactive: true,
   maxTurns: 4,
-  tools: ["Read", "Agent", "ListAgents", "SendMessage", "WebSearch", "WebFetch", "Skill", "Grep"],
+  tools: process.argv.includes("--full")
+    ? undefined
+    : ["Read", "Agent", "ListAgents", "SendMessage", "WebSearch", "WebFetch", "Skill", "Grep"],
   events: {
+    text: process.argv.includes("--stream") ? () => {} : undefined,
     event: (event) => {
       if (event.type === "tool_end")
         calls.push({ name: event.name, ok: event.ok, child: !!event.actor })
@@ -38,14 +42,35 @@ const app = new Engine(config, project, {
   },
   complete: async (options) => {
     if (!options.messages[0].content.includes(rules)) throw Error("规范缺失")
+    if (process.argv.includes("--full") && options.onText && options.tools.length !== 38)
+      throw Error("完整工具清单缺失")
     const response = await complete(options)
-    replies.push({ model: response.served, input: response.input, output: response.output, full: true })
+    replies.push({
+      model: response.served,
+      input: response.input,
+      output: response.output,
+      full: true,
+      tools: options.tools.length,
+      stream: !!options.onText,
+    })
     return response
   },
 })
 writeFileSync(join(project, "only.txt"), "TANGERINE_4156\n")
 const result = {}
 try {
+  if (process.argv.includes("--vision")) {
+    const { createCanvas } = await import("@napi-rs/canvas")
+    const canvas = createCanvas(144, 144)
+    const ctx = canvas.getContext("2d")
+    ctx.fillStyle = "#e32929"
+    ctx.fillRect(0, 0, 144, 144)
+    writeFileSync(join(project, "sample.png"), canvas.toBuffer("image/png"))
+    const answer = await app.turn(
+      "Please use Read to open sample.png and tell me its dominant color. Your final response should be just the English color name."
+    )
+    result.vision = /\bred\b/i.test(answer) && calls.some((c) => c.name === "Read" && c.ok)
+  }
   if (process.argv.includes("--agent")) {
     const worker = await app.call("Agent", {
       name: "读文件测试",
@@ -79,9 +104,11 @@ try {
     const answer = await app.turn(
       "Use the Grep tool once to search this directory for TANGERINE. Reply only with the matching line text."
     )
-    result.main = answer.includes("4156") && calls.some((c) => c.name === "Grep" && !c.child && c.ok)
+    result.main =
+      answer.includes("4156") && calls.some((c) => c.name === "Grep" && !c.child && c.ok)
   }
-  if (!Object.keys(result).length || Object.values(result).some((x) => x !== true)) process.exitCode = 1
+  if (!Object.keys(result).length || Object.values(result).some((x) => x !== true))
+    process.exitCode = 1
 } catch (e) {
   result.error = e.message.match(/HTTP \d{3}/)?.[0] ?? e.name
   process.exitCode = 1
