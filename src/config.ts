@@ -13,7 +13,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve, delimiter } from "node:path"
 
 export const ROOT = resolve(import.meta.dirname, "..")
-export const VERSION = "3.0.1"
+export const VERSION = "4.0.0"
 export const official = "https://api.deepseek.com"
 export const windows = process.platform === "win32"
 function program(name: string, ...parts: string[]) {
@@ -35,8 +35,26 @@ export const bin = {
 }
 export const defaultModel = "deepseek-flash"
 export const pro = "deepseek-v4-pro"
+export function supportsVision(config: Config, model = config.model) {
+  return (
+    config.settings?.vision ??
+    (config.baseURL === official && [defaultModel, "deepseek-v4-flash-vision-exp"].includes(model))
+  )
+}
 export const availableSkills = ["code-review", "simplify", "verify"] as const
-export type Mode = "default" | "auto" | "acceptEdits" | "plan"
+export type Mode = "default" | "auto" | "acceptEdits" | "plan" | "bypassPermissions"
+export function permissionMode(input: string): Mode {
+  if (input === "bypass") return "bypassPermissions"
+  if (
+    input === "default" ||
+    input === "auto" ||
+    input === "acceptEdits" ||
+    input === "plan" ||
+    input === "bypassPermissions"
+  )
+    return input
+  throw Error("不支持的权限模式。请选择 auto、default、acceptEdits、plan 或 bypassPermissions")
+}
 export interface Config {
   dir: string
   baseURL: string
@@ -48,9 +66,22 @@ export interface Config {
   searchURL: string
   maxTokens: number
   worktreeRoot?: string
+  settings?: Settings
   token: () => string
 }
-interface Settings {
+export interface Settings {
+  pricing?: import("./usage.ts").Pricing
+  autoMemoryEnabled?: boolean
+  autoMemoryDirectory?: string
+  autoCompactChars?: number
+  vision?: boolean
+  mcpServers?: Record<string, unknown>
+  plugins?: string[]
+  hooks?: Record<string, unknown>
+  languageServers?: Record<string, unknown>
+  deferTools?: boolean
+  memoryScopes?: Record<string, "user" | "project" | "local" | "off">
+  autoMemoryCapture?: boolean
   baseURL?: string
   model?: string
   permissions?: { defaultMode?: Mode }
@@ -64,7 +95,7 @@ interface Settings {
 
 export function atomicWrite(file: string, text: string | Buffer, mode = 0o600) {
   const tmp = file + "." + randomUUID() + ".tmp"
-  writeFileSync(tmp, text, { mode, flag: "wx" })
+  writeFileSync(tmp, text, { mode, flag: "wx", flush: true })
   try {
     renameSync(tmp, file)
   } catch (error) {
@@ -88,7 +119,7 @@ export function toolEnv() {
   const env: NodeJS.ProcessEnv = {}
   // 仅传递系统和常见构建工具需要的变量，不把父进程的账号或服务配置带入项目。
   const system =
-    /^(?:PATH|PATHEXT|SystemRoot|SystemDrive|windir|ComSpec|TEMP|TMP|TMPDIR|HOME|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|USERDOMAIN|APPDATA|LOCALAPPDATA|PROGRAMDATA|ProgramFiles(?:\(x86\))?|ProgramW6432|CommonProgramFiles(?:\(x86\))?|CommonProgramW6432|PSModulePath|PUBLIC|ALLUSERSPROFILE|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|COMPUTERNAME|SHELL|TERM|COLORTERM|NO_COLOR|LANG|LANGUAGE|LC_[A-Z_]+|TZ)$/i
+    /^(?:PATH|PATHEXT|SystemRoot|SystemDrive|windir|ComSpec|TEMP|TMP|TMPDIR|HOME|USERPROFILE|USERNAME|HOMEDRIVE|HOMEPATH|USERDOMAIN|APPDATA|LOCALAPPDATA|PROGRAMDATA|ProgramFiles(?:\(x86\))?|ProgramW6432|CommonProgramFiles(?:\(x86\))?|CommonProgramW6432|PSModulePath|PUBLIC|ALLUSERSPROFILE|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|COMPUTERNAME|SHELL|TERM|COLORTERM|NO_COLOR|LANG|LANGUAGE|LC_[A-Z_]+|TZ|ICU_DATA)$/i
   const build =
     /^(?:JAVA_HOME|GOPATH|GOROOT|CARGO_HOME|RUSTUP_HOME|DOTNET_ROOT|ANDROID_HOME|ANDROID_SDK_ROOT|VIRTUAL_ENV|CONDA_PREFIX|PNPM_HOME|NVM_HOME|NVM_SYMLINK|VCPKG_ROOT|CUDA_PATH|VSINSTALLDIR|INCLUDE|LIB|LIBPATH|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS|PKG_CONFIG_PATH)$/i
   for (const [k, v] of Object.entries(process.env)) {
@@ -179,7 +210,9 @@ function init(file: string, value: string) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err
   }
 }
-export function loadConfig(overrides: { model?: string; settings?: string } = {}): Config {
+export function loadConfig(
+  overrides: { model?: string; settings?: string; permissionMode?: Mode } = {}
+): Config {
   const env = process.env
   const dir = env.ZSCODE_CONFIG_DIR || join(homedir(), ".zscode")
   if (!isAbsolute(dir)) throw Error("ZSCODE_CONFIG_DIR 需要绝对路径")
@@ -195,15 +228,16 @@ export function loadConfig(overrides: { model?: string; settings?: string } = {}
   const conf = overrides.settings ? resolve(overrides.settings) : file
   if (!existsSync(conf)) throw Error("设置文件不存在 " + conf)
   const data = readJSON<Settings>(conf, defaults)
-  if (!data || Array.isArray(data) || typeof data !== "object") throw Error("设置文件需要 JSON 对象")
+  if (!data || Array.isArray(data) || typeof data !== "object")
+    throw Error("设置文件需要 JSON 对象")
   if (data.env && Object.keys(data.env).length)
     throw Error("设置中的 env 字段不生效。请使用 baseURL、model 和独立的凭证。")
   const baseURL = endpoint(env.ZSCODE_BASE_URL || data.baseURL || official)
   const selected = overrides.model || env.ZSCODE_MODEL || data.model || defaultModel
-  if (typeof selected !== "string" || !/^[\w./:-]{1,110}$/.test(selected)) throw Error("模型名称无效")
+  if (typeof selected !== "string" || !/^[\w./:-]{1,110}$/.test(selected))
+    throw Error("模型名称无效")
   const model = modelFor(baseURL, selected)
-  const mode = data.permissions?.defaultMode ?? "auto"
-  if (!["default", "auto", "acceptEdits", "plan"].includes(mode)) throw Error("不支持的权限模式")
+  const mode = permissionMode(overrides.permissionMode ?? data.permissions?.defaultMode ?? "auto")
   const rulePath = join(dir, "coding-rules.md")
   init(rulePath, readFileSync(join(ROOT, "rules", "coding.md"), "utf8"))
   if (statSync(rulePath).size > 1024 * 256) throw Error("编码规范超过 256 KiB，请精简后重试")
@@ -212,6 +246,7 @@ export function loadConfig(overrides: { model?: string; settings?: string } = {}
   let secret: string | undefined
   return {
     dir,
+    settings: data,
     baseURL,
     model,
     rules,

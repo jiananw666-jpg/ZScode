@@ -5,7 +5,14 @@ import { inside } from "./files.ts"
 import { execute } from "./process.ts"
 
 export type Approval = (kind: string, description: string) => Promise<void>
-type Lease = { repo: string; previous: string; target: string; branch: string; start: string }
+type Lease = {
+  external?: boolean
+  repo: string
+  previous: string
+  target: string
+  branch: string
+  start: string
+}
 async function git(cwd: string, args: string[], signal: AbortSignal) {
   const result = await execute(bin.git, ["-c", "core.quotepath=false", ...args], cwd, signal, 55000)
   if (result.exitCode) throw Error(result.stderr || "Git 操作失败")
@@ -25,7 +32,8 @@ export class Worktrees {
     base: string | undefined,
     name: string,
     confirm: Approval,
-    signal: AbortSignal
+    signal: AbortSignal,
+    path?: string
   ) {
     if (this.current) throw Error("已有活动工作树，请先退出")
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,58}$/.test(name)) throw Error("工作树名无效")
@@ -38,6 +46,33 @@ export class Worktrees {
     const folder = normalizeDirectory(specified || base!)
     if (specified && base && folder !== normalizeDirectory(base))
       throw Error("项目指定目录和当前配置不一致，需核对路径")
+    if (path) {
+      const target = normalizeDirectory(path)
+      if (
+        !inside(folder, target) ||
+        target === repo ||
+        target === folder ||
+        realpathSync.native(target).toLowerCase() !== target.toLowerCase()
+      )
+        throw Error("已有工作树必须位于指定目录中，且不能是重定向")
+      const registered = (await git(repo, ["worktree", "list", "--porcelain", "-z"], signal)).split(
+        "\0"
+      )
+      if (
+        !registered.some(
+          (line) => line.startsWith("worktree ") && resolve(line.slice(9)) === target
+        )
+      )
+        throw Error("此仓库没有登记该工作树")
+      const branch = await git(target, ["branch", "--show-current"], signal)
+      const start = await git(target, ["rev-parse", "--verify", "HEAD"], signal)
+      await confirm("EnterWorktree", "进入现有工作树 " + target + "\n分支 " + branch)
+      signal.throwIfAborted()
+      if (realpathSync.native(target).toLowerCase() !== target.toLowerCase())
+        throw Error("工作树路径已变化")
+      this.current = { repo, previous: cwd, target, branch, start, external: true }
+      return { path: target, branch }
+    }
     const target = join(folder, name)
     if (existsSync(target) || inside(target, repo) || inside(join(repo, ".git"), target))
       throw Error("不使用既有目录或仓库内部元数据目录")
@@ -84,7 +119,9 @@ export class Worktrees {
       basename(target) !== branch.split("/")[1]
     )
       throw Error("工作树路径已变更")
-    const registered = (await git(repo, ["worktree", "list", "--porcelain", "-z"], signal)).split("\0")
+    const registered = (await git(repo, ["worktree", "list", "--porcelain", "-z"], signal)).split(
+      "\0"
+    )
     if (
       !registered.some(
         (line) => line.startsWith("worktree ") && resolve(line.slice(9)) === resolve(target)
@@ -102,6 +139,7 @@ export class Worktrees {
     const lease = this.current
     if (!lease) throw Error("当前会话没有创建过工作树")
     if (action === "remove") {
+      if (lease.external) throw Error("仅能保留已有工作树")
       await this.checkLease(lease, signal)
       await confirm(
         "ExitWorktree",

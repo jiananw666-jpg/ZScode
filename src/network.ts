@@ -76,7 +76,9 @@ async function page(url: URL, signal: AbortSignal) {
           res.destroy()
           return reject(Error("网页 HTTP " + code))
         }
-        if (!/^(text\/|application\/(json|xml|xhtml\+xml))/i.test(res.headers["content-type"] ?? "")) {
+        if (
+          !/^(text\/|application\/(json|xml|xhtml\+xml))/i.test(res.headers["content-type"] ?? "")
+        ) {
           res.destroy()
           return reject(Error("网页不是文本内容"))
         }
@@ -118,8 +120,8 @@ export async function fetchText(input: Args, signal: AbortSignal) {
     return {
       source: url.href,
       question: input.prompt,
-      untrustedText: text.slice(0, 40000),
-      truncated: text.length > 40000,
+      untrustedText: text.slice(Number(input.offset ?? 0), Number(input.offset ?? 0) + 40000),
+      truncated: text.length > Number(input.offset ?? 0) + 40000,
     }
   }
   throw Error("网页重定向次数过多")

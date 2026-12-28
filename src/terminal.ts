@@ -1,7 +1,22 @@
 import { emitKeypressEvents, type Key } from "node:readline"
 import { stripVTControlCharacters } from "node:util"
-import { entrance, rabbitRows, rabbitIcon, type PixelRun } from "./portrait.ts"
-import { VERSION, modelLabel, official, defaultModel, pro, type Config, type Mode } from "./config.ts"
+import {
+  fileToken,
+  filterCommands,
+  insertFile,
+  listFiles,
+  type Menu,
+} from "./terminal-completion.ts"
+import { entrance, lineRows, canDraw, createDrawing } from "./portrait.ts"
+import {
+  VERSION,
+  modelLabel,
+  official,
+  defaultModel,
+  pro,
+  type Config,
+  type Mode,
+} from "./config.ts"
 
 const CSI = "\x1b[",
   reset = CSI + "0m"
@@ -34,6 +49,16 @@ export function printable(s: string) {
     " "
   )
 }
+// 仅对终端的工具摘要隐藏常见凭证，审批时仍能核对完整命令。
+export function previewText(s: string) {
+  return printable(s)
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]{12,})/gi, "…")
+    .replace(/(\bBearer\s+)[^\s'"]+/gi, "$1…")
+    .replace(
+      /((?:password|passwd|secret|token|api[_-]?key|authorization|cookie)["']?\s*[:=]\s*).*/gi,
+      "$1…"
+    )
+}
 export const width = (s: string) => chars(printable(s)).reduce((acc, c) => acc + size(c), 0)
 function truncate(text: string, n: number, tail = false) {
   if (n < 1) return ""
@@ -55,93 +80,175 @@ function truncate(text: string, n: number, tail = false) {
 export function palette(light: boolean) {
   return light
     ? {
-        red: "#ac453d",
-        ice: "#2b5884",
-        gold: "#86531d",
-        muted: "#576377",
-        border: "#acb8c7",
-        body: "#1c2838",
-        accent: "#216c60",
-        band: "#e9edf3",
-        menu: "#d9e8f4",
+        strong: "#171717",
+        secondary: "#333333",
+        notice: "#414141",
+        muted: "#606060",
+        border: "#b9b9b9",
+        body: "#141414",
+        accent: "#202020",
+        band: "#eeeeee",
+        menu: "#dddddd",
       }
     : {
-        red: "#ffa785",
-        ice: "#abc7fc",
-        gold: "#f4c28d",
-        muted: "#a0adbf",
-        border: "#505969",
-        body: "#edf1f8",
-        accent: "#82d6bc",
-        band: "#232830",
-        menu: "#283a4f",
+        strong: "#fafafa",
+        secondary: "#d9d9d9",
+        notice: "#c0c0c0",
+        muted: "#aaaaaa",
+        border: "#505050",
+        body: "#f4f4f4",
+        accent: "#ffffff",
+        band: "#222222",
+        menu: "#3c3c3c",
       }
 }
 type Color = keyof ReturnType<typeof palette>
 function ink(config: Config, plain: boolean) {
   const colors = palette(config.light)
-  return (s: string, c: Color, bold = false, background?: Color) =>
-    !s || plain
-      ? s
-      : (background ? foreground(colors[background], true) : "") +
-        foreground(colors[c]) +
-        (bold ? CSI + "1m" : "") +
-        s +
-        reset
-}
-function pixels(row: PixelRun[]) {
-  return row
-    .map(
-      (run) =>
-        (run.fg ? foreground(run.fg) : "") + (run.bg ? foreground(run.bg, true) : "") + run.text + reset
-    )
-    .join("")
+  return (s: string, c: Color, bold = false, background?: Color) => {
+    if (!s || plain) return s
+    // 无底色的文字继承终端前景。反差由终端主题决定，避免在白底上写白字。
+    const color = background
+      ? foreground(colors[background], true) + foreground(colors[c])
+      : c === "border"
+        ? foreground("#777777")
+        : c === "muted"
+          ? CSI + "2m"
+          : CSI + "39m"
+    return color + (bold ? CSI + "1m" : "") + s + reset
+  }
 }
 export function deskSize(columns: number, rows: number, plain: boolean) {
-  if (plain || columns < 44 || rows < 16) return "text"
+  if (plain || columns < 44 || rows < 12) return "text"
   return columns < 88 || rows < 28 ? "mini" : "full"
 }
+
+export function arrangement(columns: number, rows: number, plain = false) {
+  const mode = deskSize(columns, rows, plain)
+  const stacked = columns < 50 || rows < 18
+  const height =
+    mode === "text"
+      ? 3
+      : Math.min(14, rows - 7, Math.floor((columns - (columns < 66 ? 30 : 34)) / 1.66))
+  const figure = stacked || mode === "text" ? 0 : Math.ceil(height * 1.66)
+  const gap = figure ? (columns >= 66 ? 4 : 3) : 0
+  const info = Math.min(figure ? 43 : 36, columns - figure - gap - 5)
+  const margin = columns >= 66 ? 2 : 1
+  return {
+    height: figure ? height : Math.max(3, Math.min(10, rows - 6)),
+    figure,
+    gap,
+    info,
+    margin,
+  }
+}
+
 export function welcome(
   config: Config,
   path: string,
   columns: number,
   rows: number,
   plain: boolean,
-  frame = entrance.length - 1
+  frame = entrance.length - 1,
+  graphicRows = 0,
+  status: Mode | "restricted" = config.mode
 ) {
   const p = ink(config, plain),
     cap = Math.max(1, columns - 1)
-  const shape = deskSize(columns, rows, plain)
   const name = "恣肆 ZScode"
-  if (shape === "text")
+  if (deskSize(columns, rows, plain) === "text")
     return [
-      p(truncate(name + "  v" + VERSION, cap), "red", true),
+      p(truncate(name + "  v" + VERSION, cap), "body", true),
       p(truncate(path, cap, true), "muted"),
-      ...(plain ? [truncate(config.model + "  ·  " + modes[config.mode], cap)] : []),
+      truncate(modelLabel(config.model) + "  ·  " + modes[status], cap),
     ]
-  const small = shape === "mini"
-  const art = rabbitRows(small, entrance[frame]!.pose)
-  const artWidth = small ? 21 : 33
-  const contentWidth = Math.min(cap - 2, small ? 70 : 92)
-  const gap = contentWidth < 60 ? 2 : 5
-  const n = contentWidth - artWidth - gap
-  const offset = " ".repeat(Math.max(1, Math.floor((cap - contentWidth) / 2)))
-  const title = p(name, "red", true) + (n >= 20 ? p("  v" + VERSION, "muted") : "")
-  const hint = (cmd: string, text: string) => p(cmd.padEnd(n >= 23 ? 11 : 8), "ice") + p(text, "muted")
+  const { height, figure, gap, info: n, margin } = arrangement(columns, rows)
+  const heading = p(name, "strong", true) + p("  v" + VERSION, "muted")
+  if (!graphicRows || !figure) {
+    const mark = lineRows(7, 4, frame)
+    const available = cap - 13
+    const broad = available >= 50
+    const actions = broad
+      ? p("/resume", "body", true) +
+        p(" 继续会话    ", "muted") +
+        p("Ctrl+P", "body", true) +
+        p(" 命令    ", "muted") +
+        p("Ctrl+J", "body", true) +
+        p(" 换行", "muted")
+      : p("/resume", "body") + p(" 继续   ", "muted") + p("Ctrl+P", "body") + p(" 命令", "muted")
+    const info = [heading, p(truncate(path, Math.min(43, available), true), "muted"), "", actions]
+    return mark.map((row, i) => "  " + p(row, "strong") + "   " + info[i])
+  }
+  const hint = (key: string, desc: string) => p(key.padEnd(10), "body", true) + p(desc, "muted")
   const info = [
-    title,
-    p(truncate(path, Math.min(n, 42), true), "muted"),
+    ...Array<string>(graphicRows).fill(""),
+    p("ZScode  v" + VERSION, "muted"),
+    p(truncate(path, n, true), "body"),
     "",
-    ...(n >= 23
-      ? [hint("/resume", "继续会话"), hint("/model", "切换模型"), hint("/help", "查看快捷键")]
-      : [hint("/resume", "继续"), hint("/help", "帮助")]),
+    hint("/resume", "继续会话"),
+    hint("Ctrl+P", "选择命令"),
+    ...(n >= 25 ? [hint("@", "引用文件")] : []),
   ]
-  const top = Math.floor((art.length - info.length) / 2)
-  return art.map((row, i) => offset + pixels(row) + " ".repeat(gap) + (info[i - top] ?? ""))
+  const offset = Math.max(0, Math.floor((height - info.length) / 2))
+  return Array.from(
+    { length: height },
+    (_, i) => " ".repeat(margin + figure + gap) + (info[i - offset] ?? "")
+  )
 }
-export const modes: Record<Mode, string> = {
+
+export function startLayout(
+  config: Config,
+  path: string,
+  columns: number,
+  rows: number,
+  plain: boolean,
+  graphics: boolean,
+  status: Mode | "restricted" = config.mode
+) {
+  const { figure, height, margin, gap, info } = arrangement(columns, rows, plain)
+  let art: ReturnType<typeof createDrawing> | undefined
+  if (figure && graphics && !plain) {
+    try {
+      art = createDrawing(height, figure, info, config.light)
+    } catch {
+      /* 缺少线稿时使用字符轮廓。 */
+    }
+  }
+  const layout = welcome(
+    config,
+    path,
+    columns,
+    rows,
+    plain,
+    entrance.length - 1,
+    art?.titleRows,
+    status
+  )
+  const top = rows >= layout.length + 7 ? 2 : 1
+  const titleRow = layout.findIndex((row) => printable(row).trim() === "ZScode  v" + VERSION)
+  return {
+    top,
+    bottom: top + layout.length,
+    frame(i: number, full: boolean) {
+      if (art && titleRow >= art.titleRows) {
+        const header = full
+          ? layout.map((row, k) => move(top + k) + row + erase).join("") +
+            move(top + titleRow - art.titleRows, margin + figure + gap + 1) +
+            art.heading
+          : ""
+        return header + art.frame(i, full, top, margin + 1)
+      }
+      const lines = welcome(config, path, columns, rows, plain, i, 0, status)
+      return lines.map((row, k) => move(top + k) + row + erase).join("")
+    },
+  }
+}
+
+export const modes: Record<Mode | "restricted", string> = {
+  restricted: "本地只读",
   default: "手动审批",
   auto: "自动审批",
+  bypassPermissions: "免确认",
   acceptEdits: "自动编辑",
   plan: "只读规划",
 }
@@ -157,10 +264,19 @@ export const commandHints: Record<string, string> = {
   "/status": "查看当前配置",
   "/config": "查看配置位置",
   "/rules": "查看完整编码规范",
-  "/skills": "列出内置技能",
+  "/skills": "列出可用技能",
   "/agents": "查看子助手",
   "/tasks": "查看后台任务",
+  "/workflows": "运行、查看或继续工作流",
+  "/output": "按编号查看长工具输出",
+  "/fork": "从当前对话开启独立分支",
+  "/memory": "查看和管理记忆",
+  "/rewind": "查看检查点和回退文件",
+  "/mcp": "查看外部工具服务",
+  "/todos": "查看待办事项",
+  "/plugins": "查看插件",
   "/usage": "查看会话用量",
+  "/cost": "查看按配置单价估算的费用",
   "/exit": "退出恣肆",
   "/doctor": "检查本地环境",
   "/diff": "查看文件变动",
@@ -175,11 +291,23 @@ const secondHints: Record<string, string> = {
   "/permissions auto": "自动审批编辑和常规检查",
   "/permissions default": "手动审批",
   "/permissions acceptEdits": "自动接受编辑",
+  "/permissions bypass": "所有目录免确认，含脚本与联网",
   "/model flash": defaultModel,
   "/model pro": pro,
   "/theme dark": "深色终端",
   "/theme light": "浅色终端",
+  "/memory list": "查看长期记忆",
+  "/memory add": "添加偏好或约定",
+  "/memory replace": "纠正一条记忆",
+  "/memory forget": "按编号删除记忆",
+  "/memory off": "关闭记忆",
+  "/memory on": "重新启用记忆",
+  "/workflows run": "执行项目内的任务图或脚本",
+  "/workflows resume": "继续指定工作流",
 }
+const localHints = Object.fromEntries(
+  Object.entries(secondHints).filter(([name]) => !name.startsWith("/model "))
+)
 const move = (row: number, col = 1) => CSI + row + ";" + col + "H"
 const up = (n: number) => (n > 0 ? CSI + n + "A" : "")
 const hideCursor = CSI + "?25l",
@@ -210,25 +338,21 @@ export function wrap(text: string, cap: number) {
 }
 
 export function topBanner(config: Config, root: string, cols: number, plain: boolean) {
-  const cap = cols - 1,
-    p = ink(config, plain)
-  const title = "恣肆 ZScode",
-    version = "v" + VERSION
-  if (plain || cols < 52)
+  const p = ink(config, plain),
+    cap = Math.max(1, cols - 1)
+  const title = "恣肆 ZScode"
+  if (cols < 46 || plain)
     return [
-      p(truncate(title + "  " + version, cap), "red", true),
+      p(truncate(title + "  v" + VERSION, cap), "body", true),
       p(truncate(root, cap, true), "muted"),
     ]
-  const info = [
-    "",
-    "",
-    p(title, "red", true) + p("  " + version, "muted"),
-    p(truncate(root, Math.min(42, cols - 19), true), "muted"),
-    "",
-  ]
-  return rabbitIcon().map((row, i) => " " + pixels(row) + "   " + (info[i] ?? ""))
+  const left =
+    " " +
+    p(title, "body", true) +
+    p("   /   ", "border") +
+    p(truncate(root, Math.min(cap - 31, 43), true), "muted")
+  return [fill(left, p("v" + VERSION + "  ", "muted"), cap), p("─".repeat(cap), "border")]
 }
-
 type Pending = {
   resolve: (line: string | null) => void
   label: string
@@ -262,6 +386,60 @@ export function editorLayout(editor: string[], caret: number, cap: number, maxRo
   const from = Math.max(0, Math.min(row - Math.floor(maxRows / 2), lines.length - maxRows))
   return { lines: lines.slice(from, from + maxRows), row: row - from, column }
 }
+interface ToolEntry {
+  requestId?: string
+  name: string
+  label: string
+  item: string
+  started: number
+  duration?: number
+  ok?: boolean
+  result: string
+}
+
+const toolLabel: Record<string, string> = {
+  Read: "读取",
+  Write: "写入",
+  Edit: "编辑",
+  Glob: "查找",
+  Grep: "搜索",
+  PowerShell: "运行",
+  WebSearch: "联网搜索",
+  WebFetch: "读取网页",
+  Agent: "子助手",
+  Workflow: "工作流",
+  AskUserQuestion: "询问",
+  NotebookEdit: "编辑笔记本",
+  Bash: "运行 Bash",
+  Monitor: "监听",
+  Memory: "记忆",
+  ToolSearch: "查找工具",
+  TaskCreate: "创建任务",
+  TaskGet: "读取任务",
+  TaskList: "列出任务",
+  TaskUpdate: "更新任务",
+  TodoWrite: "整理待办",
+  TaskStop: "停止任务",
+  ListAgents: "查看助手",
+  SendMessage: "继续委派",
+  LSP: "代码分析",
+  McpTaskCheck: "检查外部任务",
+  ListMcpResourcesTool: "列出资源",
+  ReadMcpResourceTool: "读取资源",
+  Skill: "加载技能",
+  ReportFindings: "核查结果",
+  CronCreate: "添加定时任务",
+  CronList: "查看定时任务",
+  CronDelete: "移除定时任务",
+  ScheduleWakeup: "设置唤醒",
+  EnterPlanMode: "进入规划",
+  ExitPlanMode: "退出规划",
+  EnterWorktree: "进入工作树",
+  ExitWorktree: "退出工作树",
+}
+function duration(ms: number) {
+  return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s"
+}
 export class Terminal {
   private config: Config
   private plain: boolean
@@ -275,7 +453,7 @@ export class Terminal {
   private past: string[] = []
   private offset = 0
   private scratch = ""
-  private status: () => Mode
+  private status: () => Mode | "restricted"
   private commands: string[]
   private paste: string | null = null
   private interrupted: () => void
@@ -287,22 +465,41 @@ export class Terminal {
   private priorHeight = 0
   private recent: string[] = []
   private beforeResize?: string[]
-  private pinned = false
+  private intro = false
   private started = false
-  private lines: string[] = []
+  private layout?: ReturnType<typeof startLayout>
   private pulse?: NodeJS.Timeout
   private pulseVisible = false
+  private fileAccess: () => boolean
+  private files?: {
+    root: string
+    directory: string
+    controller: AbortController
+    data?: Awaited<ReturnType<typeof listFiles>>
+    error?: string
+  }
+  private dismissed = false
+  private detailIndex = 0
+  private detailScroll = 0
+  private detailOpen = false
+  private lastTools: ToolEntry[] = []
+  private tokenCount: () => number
   private part = ""
   private continuing = false
   private formatted = false
   private replying = false
+  private toolOutput = false
   private code = false
   constructor(
     config: Config,
     root: () => string,
-    status: () => Mode,
+    status: () => Mode | "restricted",
     commands: string[],
-    cancel: () => void
+    cancel: () => void,
+    tokenCount: () => number = () => 0,
+    // 兼容旧入口。有工具筛选时，只有入口明确允许才展示文件名。
+    fileAccess: () => boolean = () =>
+      !process.argv.some((s) => /^--(?:tools|disallowedTools|disallowed-tools)(?:=|$)/.test(s))
   ) {
     this.config = config
     this.root = root
@@ -313,6 +510,8 @@ export class Terminal {
     this.status = status
     this.commands = commands
     this.interrupted = cancel
+    this.tokenCount = tokenCount
+    this.fileAccess = fileAccess
     emitKeypressEvents(process.stdin)
     process.stdin.setRawMode(true)
     process.stdin.on("keypress", this.keypress)
@@ -320,6 +519,10 @@ export class Terminal {
     process.stdout.on("resize", this.resize)
     process.stdin.resume()
     if (!this.plain) this.out(CSI + "?2004h")
+  }
+  private get graphics() {
+    // 仅凭 WT_SESSION 不能判断当前宿主和中间层是否透传图像。
+    return canDraw(this.plain) && process.env.ZSCODE_ART === "sixel"
   }
   private get cols() {
     return Math.max(10, process.stdout.columns || 80)
@@ -335,15 +538,17 @@ export class Terminal {
   }
   private row(text = "", captured = text) {
     this.beforeResize = undefined
+    this.toolOutput = false
     this.out(text + next)
     this.recent.push(captured)
     if (this.recent.length > this.rows) this.recent.shift()
   }
   line(s = "", color?: Color) {
+    this.stopThinking()
     for (const line of wrap(s, this.cols - 1)) this.row(color ? this.color(line, color) : line)
   }
   section(title: string, rows: [string, string][]) {
-    this.row(" " + this.color(title, "ice", true))
+    this.row(" " + this.color(title, "secondary", true))
     const longest = Math.min(Math.max(0, ...rows.map(([k]) => width(k))), Math.floor(this.cols / 2))
     for (const [k, v] of rows) {
       const head =
@@ -353,8 +558,16 @@ export class Terminal {
     this.row()
   }
   private resize = () => {
+    if (this.rows < 10) this.detailOpen = false
     if (this.active) this.paint(true)
-    else if (this.started && this.pinned) {
+    else if (this.started && this.waiting && !this.plain) {
+      this.out(hideCursor + CSI + "2J" + move(1))
+      this.priorHeight = this.priorTop = 0
+      if (this.intro) {
+        this.textWelcome()
+        this.redraw()
+        return
+      }
       this.beforeResize ??= this.recent
       this.recent = this.beforeResize
         .flatMap((text) => {
@@ -369,37 +582,60 @@ export class Terminal {
           return wrap(clean, this.cols - 1)
         })
         .slice(-(this.rows - 4))
-      this.priorHeight = this.rows
+      this.out(this.recent.map((row) => row + erase + next).join(""))
     }
     if (this.pending) this.redraw()
   }
   private paint(all = false) {
     if (!this.active) return
-    const screen = welcome(this.config, this.root(), this.cols, this.rows, this.plain, this.frame)
-    const top = Math.max(1, 1 + Math.floor((this.rows - screen.length - 5) / 3))
-    let str = all ? CSI + "2J" : ""
-    for (const [i, row] of screen.entries())
-      if (i + top <= this.rows - Math.max(4, this.priorHeight) && (all || row !== this.lines[i]))
-        str += move(i + top) + row + erase
-    this.lines = screen
+    const room = this.rows - Math.max(0, this.priorHeight - 4)
+    if (all || !this.layout)
+      this.layout = startLayout(
+        this.config,
+        this.root(),
+        this.cols,
+        room,
+        this.plain,
+        this.graphics,
+        this.status()
+      )
+    const str = (all ? CSI + "2J" : "") + this.layout.frame(this.frame, all)
     if (str) this.out(hideCursor + str + move(this.cursorRow, this.cursorColumn) + showCursor)
   }
+  private textWelcome() {
+    this.recent = []
+    const simple = this.plain || this.rows < 10
+    const lines = welcome(
+      this.config,
+      this.root(),
+      this.cols,
+      this.rows,
+      simple,
+      entrance.length - 1,
+      0,
+      this.status()
+    )
+    if (!simple) this.row()
+    for (const line of lines) this.row(line)
+    if (!simple) this.row()
+  }
   start() {
-    if (this.plain || this.rows < 10) {
-      for (const s of welcome(this.config, this.root(), this.cols, this.rows, true)) this.row(s)
-      this.started = true
+    // 文字界面紧跟当前命令行，宿主滚动历史始终可用。只有线稿需要独立画布。
+    if (!this.graphics || this.rows < 10 || !arrangement(this.cols, this.rows).figure) {
+      this.intro = this.started = true
+      this.textWelcome()
       return
     }
     this.active = true
     this.frame = this.config.motion ? 0 : entrance.length - 1
     this.out(CSI + "?1049h")
     this.paint(true)
-    if (this.config.motion && deskSize(this.cols, this.rows, false) !== "text") {
+    if (this.frame === 0) {
       this.timers = entrance.slice(1).map((f, i) =>
         setTimeout(() => {
           this.frame = i + 1
           this.paint()
-        }, f.at)
+        }, f)
       )
     }
   }
@@ -408,14 +644,17 @@ export class Terminal {
     this.timers = []
     if (this.active) this.out(reset + CSI + "?1049l" + showCursor)
     this.active = false
+    this.layout = undefined
   }
   begin(fresh = false) {
+    this.intro = false
     if (this.started && !fresh) return
     this.hide()
     this.started = true
     this.recent = []
-    // 保留调用前的终端回滚记录，会话正文在主缓冲区正常滚动。
-    if (!this.plain) this.out(hideCursor + next.repeat(this.rows - 1) + CSI + "2J" + move(1))
+    this.lastTools = []
+    this.detailOpen = false
+    if (!this.plain && fresh) this.out(hideCursor + CSI + "2J" + move(1))
     for (const row of topBanner(this.config, this.root(), this.cols, this.plain)) this.row(row)
     this.row()
     if (!this.plain) this.out(showCursor)
@@ -425,7 +664,9 @@ export class Terminal {
     return wrap(s, cap).map((line, i) => {
       const prefix = i ? "   " : " ❯ "
       const fill = this.plain ? "" : " ".repeat(Math.max(0, cap + 1 - width(line)))
-      return this.color(prefix, "red", true, "band") + this.color(line + fill, "body", false, "band")
+      return (
+        this.color(prefix, "strong", true, "band") + this.color(line + fill, "body", false, "band")
+      )
     })
   }
   user(s: string) {
@@ -433,26 +674,32 @@ export class Terminal {
     this.row()
   }
   thinking() {
-    if (this.plain || this.pulse) return
+    if (this.plain || this.pulse || this.pending || this.closed) return
     const time = Date.now()
     const tick = () => {
       const elapsed = Date.now() - time
       const glyph = this.config.motion
         ? ["·", "✢", "✳", "✦", "✳", "✢"][Math.floor(elapsed / 240) % 6]
         : "✦"
+      const task = this.lastTools.findLast((entry) => entry.ok === undefined)
+      const running = task ? task.label + "中" : "思考中"
+      const seconds = Math.floor((task ? Date.now() - task.started : elapsed) / 1000)
+      const timeLabel = seconds > 0 ? " · " + seconds + " s" : ""
       const hint = this.cols >= 36 ? "    Esc 中断" : ""
+      const lead = " " + glyph + " "
+      const space = this.cols - width(lead + hint + timeLabel) - 1
+      const text = running + (task?.item ? "  " + task.item : "")
       this.pulseVisible = true
       this.out(
         hideCursor +
           "\r" +
-          this.color(" " + glyph + " ", "red") +
-          this.color(
-            "思考中" + (elapsed >= 1000 ? " " + Math.floor(elapsed / 1000) + "s" : "") + hint,
-            "muted"
-          ) +
+          this.color(lead, "strong") +
+          this.color(truncate(text, space), "body") +
+          this.color(truncate(timeLabel + hint, this.cols - width(lead) - 1), "muted") +
           erase
       )
     }
+    tick()
     this.pulse = setInterval(tick, this.config.motion ? 240 : 1000)
     this.pulse.unref()
   }
@@ -464,12 +711,12 @@ export class Terminal {
   }
   private format(text: string) {
     if (this.plain) return text
-    if (this.code) return this.color(text, "ice")
-    if (/^#{1,5} /.test(text)) return this.color(text.replace(/^#+ /, ""), "ice", true)
+    if (this.code) return this.color(text, "secondary")
+    if (/^#{1,5} /.test(text)) return this.color(text.replace(/^#+ /, ""), "secondary", true)
     return text
       .replace(/^[-*] /, "• ")
       .replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, (_m, code, bold) =>
-        code ? this.color(code, "ice") : this.color(bold, "body", true)
+        code ? this.color(code, "secondary") : this.color(bold, "body", true)
       )
   }
   private replyLine(text: string, done: boolean) {
@@ -483,6 +730,7 @@ export class Terminal {
   }
   append(part: string) {
     this.stopThinking()
+    if (this.toolOutput) this.row()
     this.replying = true
     this.part += printable(part.replaceAll("\t", "  "))
     const lines = this.part.split("\n")
@@ -497,7 +745,8 @@ export class Terminal {
         this.code = !this.code
         const label = this.code ? truncate(line.slice(3).trim() || "代码", cap - 2) : ""
         const fence =
-          "   " + this.color("─".repeat(Math.max(1, cap - width(label) - 1)) + " " + label, "border")
+          "   " +
+          this.color("─".repeat(Math.max(1, cap - width(label) - 1)) + " " + label, "border")
         this.out("\r" + fence + erase)
         this.row("", fence)
         this.formatted = true
@@ -505,7 +754,8 @@ export class Terminal {
       return
     }
     const rows = wrap(line, cap)
-    for (const [index, text] of rows.entries()) this.replyLine(text, done || index < rows.length - 1)
+    for (const [index, text] of rows.entries())
+      this.replyLine(text, done || index < rows.length - 1)
     this.continuing = !done && (this.continuing || rows.length > 1)
     if (!done) this.part = rows.at(-1)!
   }
@@ -519,133 +769,264 @@ export class Terminal {
     this.replying = this.formatted = this.continuing = this.code = false
     this.part = ""
   }
-  tool(name: string, item: string, sub: boolean) {
+  tool(name: string, item: string, sub: boolean, requestId?: string) {
     this.finishReply()
+    const prefix = sub ? "子助手 · " : ""
+    const entry: ToolEntry = {
+      name: prefix + name,
+      requestId,
+      label: prefix + (toolLabel[name] ?? name),
+      item: previewText(item).replace(/\s+/g, " ").slice(0, 400),
+      started: Date.now(),
+      result: "",
+    }
+    this.lastTools.push(entry)
+    if (this.plain) this.line("   " + entry.label + "中  " + entry.item)
+    else this.thinking()
+  }
+  toolResult(name: string, sub: boolean, ok: boolean, summary: string, requestId?: string) {
+    this.stopThinking()
     const head = (sub ? "子助手 · " : "") + name
-    const label = truncate(head, this.cols - 5)
-    const file = truncate(item, this.cols - width(label) - 7, true)
-    this.row(
-      this.color(" • ", "gold") +
-        this.color(label, "ice") +
-        (file ? this.color("  " + file, "muted") : "")
+    const active = this.lastTools.findLast(
+      (t) => t.name === head && t.ok === undefined && (!requestId || t.requestId === requestId)
     )
+    if (!active) {
+      if (!ok) this.line("   " + name + " 未完成", "strong")
+      return
+    }
+    active.duration = Date.now() - active.started
+    active.ok = ok
+    active.result = previewText(summary).trim().slice(0, 800) || (ok ? "调用结束" : "未完成")
+    const elapsed = this.cols >= 42 ? "   " + duration(active.duration) : ""
+    const cap = this.cols - 1 - width(elapsed)
+    const label = truncate("   " + (ok ? "✓ " : "! ") + active.label, cap)
+    const item = truncate(active.item, cap - width(label) - 2, name !== "PowerShell")
+    this.row(
+      this.color(label, ok ? "muted" : "strong", !ok) +
+        this.color(item ? "  " + item : "", "body") +
+        this.color(elapsed, "muted")
+    )
+    if (!ok) this.line("     未完成  " + truncate(active.result, this.cols - 14), "notice")
+    this.toolOutput = true
+    // 保留正在执行的父调用，子步骤的结束顺序可能与开始顺序不同。
+    this.lastTools.splice(this.lastTools.indexOf(active), 1)
+    this.lastTools.push(active)
+    const completed = this.lastTools.filter((t) => t.ok !== undefined)
+    if (completed.length > 10) this.lastTools.splice(this.lastTools.indexOf(completed[0]!), 1)
+    if (this.lastTools.some((t) => t.ok === undefined)) this.thinking()
+  }
+  private detailRows() {
+    if (!this.detailOpen || this.rows < 10) return []
+    const cap = this.cols - 1
+    const index = this.lastTools.length - 1 - this.detailIndex
+    const t = this.lastTools[index]
+    if (!t) return [this.color(truncate("  暂无工具调用    Ctrl+O 收起", cap), "muted")]
+    const count = index + 1 + "/" + this.lastTools.length
+    const title = (cap < 32 ? "  工具  " : "  最近的工具调用  ") + count
+    const toggle =
+      this.lastTools.length > 1
+        ? cap < 48
+          ? "← → 切换  "
+          : "← → 切换    Ctrl+O 收起  "
+        : "Ctrl+O 收起  "
+    const tag = t.ok === undefined ? "执行中" : t.ok ? "已返回" : "未完成"
+    const summary =
+      t.name + "  ·  " + tag + (t.duration !== undefined ? "  ·  " + duration(t.duration) : "")
+    const lines = wrap((t.item ? t.item + "\n" : "") + t.result, Math.max(2, cap - 5))
+    const page = Math.max(1, Math.min(this.rows - 9, 8))
+    this.detailScroll = Math.max(0, Math.min(this.detailScroll, lines.length - page))
+    const body = lines.slice(this.detailScroll, this.detailScroll + page)
+    const scroll =
+      lines.length > page
+        ? "↑↓ " +
+          (this.detailScroll + 1) +
+          "–" +
+          (this.detailScroll + body.length) +
+          "/" +
+          lines.length +
+          "  "
+        : ""
+    return [
+      this.color(fill(truncate(title, cap), toggle, cap), "body", true),
+      this.color(fill(truncate("  " + summary, cap), scroll, cap), "muted"),
+      ...body.map((s) => this.color("  │  ", "border") + this.color(s, "secondary")),
+    ]
   }
   warn(text: string) {
     this.finishReply()
     for (const [i, s] of wrap(text, this.cols - 4).entries())
-      this.row((i ? "   " : this.color(" ! ", "red", true)) + s)
+      this.row((i ? "   " : this.color(" ! ", "strong", true)) + s)
     this.row()
   }
-  private choices() {
-    if (this.plain || !this.pending?.main || this.rows < 12 || this.cols < 32 || this.offset) return []
+  private choices(): Menu | undefined {
+    if (
+      this.plain ||
+      !this.pending?.main ||
+      this.rows < 10 ||
+      this.cols < 24 ||
+      this.offset ||
+      this.dismissed ||
+      this.detailOpen
+    )
+      return
     const typed = this.editor.join("")
-    if (!typed.startsWith("/")) return []
-    if (/\s/.test(typed)) {
-      return Object.keys(secondHints).filter(
-        (v) =>
-          v.startsWith(typed) &&
-          v !== typed &&
-          (!v.startsWith("/model ") || this.config.baseURL === official)
+    if (!typed.includes("@") && !typed.startsWith("/")) {
+      this.forgetFiles()
+      return
+    }
+    const args = this.config.baseURL === official ? secondHints : localHints
+    const commands = filterCommands(typed, this.commands, commandHints, args)
+    if (commands) return commands
+    const token = this.reference()
+    if (!token || !this.fileAccess()) {
+      this.forgetFiles()
+      return
+    }
+    const { directory, query } = token
+    const root = this.root()
+    if (!this.files || this.files.root !== root || this.files.directory !== directory) {
+      this.forgetFiles()
+      const controller = new AbortController()
+      this.files = { root, directory, controller }
+      const request = this.files
+      listFiles(root, this.config.dir, directory, controller.signal).then(
+        (data) => {
+          if (this.files !== request) return
+          request.data = data
+          this.redraw()
+        },
+        () => {
+          if (this.files !== request) return
+          request.error = "无法列出此目录"
+          this.redraw()
+        }
       )
     }
-    return this.commands.filter((c) => c.startsWith(typed) && c !== typed)
+    const { data, error } = this.files
+    if (!data) return { kind: "文件", items: [], message: error ?? "正在查找文件…" }
+    if (!token.quoted && data.names.includes(query)) return
+    const search = query.toLowerCase()
+    const items = data.names.filter((name) => name.toLowerCase().includes(search))
+    return {
+      kind: "文件",
+      items,
+      message: data.limited ? "前 1000 项中无匹配" : "没有匹配文件",
+    }
   }
-  private menu(list: string[], count: number) {
-    if (!count) return []
-    const from = Math.max(0, Math.min(list.length - count, this.selection - 1))
-    return list.slice(from, from + count).map((key, i) => {
+  private reference() {
+    const before = this.editor.slice(0, this.caret).join("")
+    if (!before.includes("@")) return
+    return fileToken(before, this.editor[this.caret] ?? "")
+  }
+  private forgetFiles() {
+    this.files?.controller.abort()
+    this.files = undefined
+  }
+  private acceptFile(item: string) {
+    const token = this.reference()
+    if (!token || !this.files || this.files.root !== this.root() || !this.fileAccess()) return
+    const after = this.editor.slice(this.caret)
+    const ref = insertFile(token.directory + item)
+    this.replace(token.head + (after.length ? ref.trimEnd() : ref))
+    this.editor = this.editor.concat(after)
+  }
+  private menu(menu: Menu | undefined, count: number) {
+    if (!menu || !count) return []
+    const { items, kind } = menu
+    const cap = this.cols - 1
+    if (!items.length) return [this.color(truncate("   " + menu.message, cap), "notice")]
+    const from = Math.max(0, Math.min(items.length - count, this.selection - 1))
+    const visible = items.slice(from, from + count)
+    const longest = kind === "文件" ? 0 : Math.max(...items.map(width)) + 3
+    return visible.map((key, i) => {
       const active = i + from === this.selection
-      const label = truncate(
-        (active ? " ❯ " : "   ") +
-          key.padEnd(key.includes(" ") ? 25 : 15) +
-          " " +
-          (commandHints[key] ?? secondHints[key] ?? ""),
-        this.cols - 1
-      )
+      const hint = kind === "文件" ? "" : (commandHints[key] ?? secondHints[key] ?? "")
+      const text =
+        (active ? " ❯ " : "   ") + key + (hint ? " ".repeat(longest - width(key)) + hint : "")
+      const label = truncate(text, cap)
       return this.color(
-        label + " ".repeat(Math.max(0, this.cols - 1 - width(label))),
-        active ? "ice" : "muted",
+        label + (active ? " ".repeat(Math.max(0, cap - width(label))) : ""),
+        active ? "secondary" : "muted",
         active,
         active ? "menu" : undefined
       )
     })
   }
-  private footer(menu: boolean) {
+  private footer(menu?: Menu) {
     const cap = this.cols - 1
-    if (menu)
-      return this.color(truncate(" ↑↓ 选择    Tab 补全    Enter 执行    Esc 返回", cap), "muted")
-    const tag = modes[this.status()]
-    const model = truncate(modelLabel(this.config.model), cap - width(tag) - 9)
-    const hint = this.color("? 快捷键  ", "muted")
-    const left =
-      this.color(
-        " " + (this.status() === "auto" ? "» " : "· ") + tag,
-        this.status() === "auto" ? "accent" : "gold"
-      ) + (model ? this.color("  ·  " + model, "muted") : "")
-    return width(left) > cap ? truncate(tag, cap) : fill(left, hint, cap)
+    if (menu) {
+      const count = menu.items.length
+      const name = menu.kind + (count ? " " + (this.selection + 1) + "/" + count : "")
+      const insert = menu.kind === "文件" || menu.items[0]?.startsWith("/permissions ")
+      const help = !count
+        ? "Esc 收起"
+        : insert
+          ? "↑↓ 选择    Tab / Enter 插入    Esc 收起"
+          : "↑↓ 选择    Tab 补全    Enter 执行    Esc 收起"
+      const compact = !count ? help : insert ? "Tab 插入" : "Tab 补全"
+      const label = this.color("  " + name, "body", true)
+      const keys = width(help + name) + 6 <= cap ? help : compact
+      return fill(label, this.color(keys + (cap < 30 ? "" : "  "), "muted"), cap)
+    }
+    const mode = this.status()
+    const count = this.tokenCount()
+    const tag = (mode === "bypassPermissions" ? "»» " : "") + modes[mode]
+    const left = this.color(truncate("  " + tag, cap), "body", true)
+    const model = truncate(modelLabel(this.config.model), cap - width(left) - 5)
+    const cost = count ? "  ·  " + count.toLocaleString("en-US") + " tokens" : ""
+    let status = left + (model ? this.color("  ·  " + model, "muted") : "")
+    const shortcut = this.detailOpen ? "Esc 收起" : this.lastTools.length ? "Ctrl+O 工具" : "/ 命令"
+    const hint = this.editor.length ? (this.intro ? "Enter 发送" : "Ctrl+J 换行") : "? 帮助"
+    if (width(status + cost + shortcut) + 6 <= cap) status += this.color(cost, "muted")
+    const keys = width(status + shortcut + hint) + 8 <= cap ? shortcut + "   " + hint : shortcut
+    return fill(status, this.color(keys + "  ", "muted"), cap)
   }
   private clearInput() {
     if (!this.priorHeight) return
-    if (this.pinned) {
-      this.out(
-        hideCursor +
-          this.restore(this.recent.length) +
-          move(this.recent.length + 1) +
-          CSI +
-          "J" +
-          showCursor
-      )
-      this.pinned = false
-    } else this.out(hideCursor + "\r" + up(this.priorTop) + CSI + "J" + showCursor)
-    this.priorHeight = 0
-    this.priorTop = 0
-  }
-  // 列表和多行草稿只临时覆盖屏幕，收起时恢复底下的对话。
-  private restore(end: number) {
-    let out = ""
-    for (let i = Math.max(0, this.rows - this.priorHeight); i < end; i++)
-      out += move(i + 1) + (this.recent[i] ?? "") + erase
-    return out
+    this.out(hideCursor + "\r" + up(this.priorTop) + CSI + "J" + showCursor)
+    this.priorHeight = this.priorTop = 0
   }
   private redraw() {
     if (!this.pending) return
     const { label, placeholder, main } = this.pending
     const decorated = main && !this.plain && this.rows >= 7
-    const prefix = decorated ? " ❯ " : truncate(label, this.cols - 4)
-    const cap = this.cols - width(prefix) - 1
+    const prefix = decorated ? "│ ❯ " : truncate(label, this.cols - 4)
+    const cap = this.cols - width(prefix) - (decorated ? 3 : 1)
     const list = this.choices()
-    const count = Math.max(0, Math.min(5, list.length, this.rows - 8))
-    const visible = Math.min(6, Math.max(1, this.rows - count - 6))
+    const count = list ? Math.min(5, list.items.length || 1, this.rows - 7) : 0
+    if (this.selection >= (list?.items.length ?? 0)) this.selection = 0
+    const details = decorated && !count ? this.detailRows() : []
+    const visible = Math.min(6, Math.max(1, this.rows - count - details.length - 6))
     const layout = editorLayout(this.editor, this.caret, cap, decorated ? visible : 1)
     const editLines = layout.lines.map((text, i) => {
-      const lead = i ? " ".repeat(width(prefix)) : this.color(prefix, decorated ? "red" : "gold", true)
-      const hint =
-        this.editor.length || !decorated ? "" : this.color(truncate(placeholder, cap), "muted")
-      return lead + text + hint
+      if (!decorated) return truncate(label, this.cols - 4) + text
+      const lead = this.color("│", "border") + this.color(i ? "   " : " ❯ ", "body", true)
+      const hint = this.editor.length ? "" : this.color(truncate(placeholder, cap), "muted")
+      const end = this.color("│", "border")
+      return lead + text + hint + " ".repeat(Math.max(1, cap + 1 - width(text + hint))) + end
     })
     this.cursorColumn = width(prefix) + layout.column + 1
-    const bar = this.color("─".repeat(this.cols - 1), "border")
+    const bar = "─".repeat(this.cols - 3)
     const group = decorated
-      ? [bar, ...editLines, bar, ...this.menu(list, count), this.footer(count > 0)]
+      ? [
+          ...details,
+          this.color("╭" + bar + "╮", "border"),
+          ...editLines,
+          this.color("╰" + bar + "╯", "border"),
+          ...this.menu(list, count),
+          this.footer(list),
+        ]
       : editLines
-    const caret = layout.row + (decorated ? 1 : 0)
-    if (this.active || (this.started && (decorated || this.pinned))) {
-      const top = this.rows - group.length + 1
-      this.cursorRow = top + caret
-      let str = hideCursor
-      if (!this.active) {
-        if (!this.pinned) {
-          const cap = this.rows - 4
-          str += next.repeat(Math.max(0, Math.min(this.rows - 1, this.recent.length) - cap))
-          this.recent = this.recent.slice(-cap)
-          this.pinned = true
-        }
-        str += this.restore(top - 1)
-      } else if (this.priorHeight && this.priorHeight !== group.length) {
+    const caret = layout.row + (decorated ? 1 + details.length : 0)
+    if (this.active) {
+      if (this.priorHeight && this.priorHeight !== group.length) {
         this.priorHeight = group.length
         this.paint(true)
-        str += hideCursor
       }
+      const last = this.rows - group.length + 1
+      const top = Math.min(last, (this.layout?.bottom ?? 0) + 1)
+      this.cursorRow = top + caret
+      let str = hideCursor
       for (const [i, line] of group.entries()) str += move(top + i) + line + erase
       this.out(str + move(this.cursorRow, this.cursorColumn) + showCursor)
     } else {
@@ -669,6 +1050,7 @@ export class Terminal {
     if (this.pending) throw Error("当前已有输入请求")
     if (this.closed) return Promise.resolve<string | null>(null)
     this.editor = []
+    this.dismissed = false
     this.caret = this.offset = this.selection = this.priorTop = this.priorHeight = 0
     this.scratch = ""
     return new Promise<string | null>((resolve) => {
@@ -686,15 +1068,21 @@ export class Terminal {
     const p = this.pending
     if (!p) return
     this.pending = undefined
+    this.forgetFiles()
     this.paste = null
+    this.detailOpen = false
     if (p.main && value && value.trim() && this.past.at(-1) !== value) {
       this.past.push(value)
       if (this.past.length > 200) this.past.shift()
     }
-    if (p.main && (value === null || ["/exit", "/quit"].includes(value.trim()))) process.stdin.pause()
+    if (p.main && (value === null || ["/exit", "/quit"].includes(value.trim())))
+      process.stdin.pause()
     if (this.active) {
       if (value === null || value.trim()) this.hide()
-      else if (this.priorHeight > 4) this.paint(true)
+      else if (this.priorHeight > 4) {
+        this.priorHeight = 4
+        this.paint(true)
+      }
     } else if (p.main) this.clearInput()
     else this.row("", truncate(p.label + (value ?? ""), this.cols - 1))
     p.resolve(value)
@@ -708,6 +1096,7 @@ export class Terminal {
     this.interrupted()
   }
   private replace(text: string) {
+    this.dismissed = false
     this.editor = chars(text)
     this.caret = this.editor.length
     this.selection = 0
@@ -715,6 +1104,7 @@ export class Terminal {
   private insert(text: string) {
     const safe = printable(text)
     if (!safe) return
+    this.dismissed = false
     const part = chars(safe.slice(0, 65536)).slice(0, Math.max(0, 65536 - this.editor.length))
     this.editor = this.editor.slice(0, this.caret).concat(part, this.editor.slice(this.caret))
     this.caret += part.length
@@ -725,7 +1115,8 @@ export class Terminal {
     if (key?.ctrl && name === "c") {
       this.paste = null
       if (this.pending) {
-        if (this.pending.main && this.editor.length) {
+        if (this.pending.main && (this.editor.length || this.detailOpen)) {
+          this.detailOpen = false
           this.replace("")
           this.offset = 0
           this.redraw()
@@ -758,14 +1149,62 @@ export class Terminal {
       this.finish(null)
       return
     }
-    const choices = this.choices()
-    if (name === "return" || name === "enter") {
-      if (key.meta) {
+    if (this.pending.main && !this.plain && this.rows >= 10 && key?.ctrl && name === "o") {
+      this.detailIndex = this.detailScroll = 0
+      this.selection = 0
+      this.detailOpen = !this.detailOpen
+      this.redraw()
+      return
+    }
+    if (name === "escape" && this.detailOpen) {
+      this.detailOpen = false
+      this.redraw()
+      return
+    }
+    if (this.detailOpen && ["up", "down", "left", "right"].includes(name ?? "")) {
+      if (name === "up" || name === "down") this.detailScroll += name === "up" ? -1 : 1
+      else {
+        this.detailIndex = Math.max(
+          0,
+          Math.min(this.lastTools.length - 1, this.detailIndex + (name === "left" ? 1 : -1))
+        )
+        this.detailScroll = 0
+      }
+      this.redraw()
+      return
+    }
+    if (this.pending.main && !this.plain && key.ctrl && name === "l") {
+      this.resize()
+      return
+    }
+    const menu = this.choices()
+    const choices = menu?.items ?? []
+    const selected = choices[this.selection]
+    if (name === "escape" && menu) {
+      this.dismissed = true
+      this.selection = 0
+      this.forgetFiles()
+      this.redraw()
+      return
+    }
+    if (name === "return" || name === "enter" || (key.ctrl && name === "j")) {
+      if (key.meta || (name === "enter" && s === "\n") || (key.ctrl && name === "j")) {
         this.insert("\n")
         this.redraw()
         return
       }
-      this.finish(choices[this.selection] ?? this.editor.join(""))
+      if (menu?.kind === "文件" && (selected || (!this.files?.data && !this.files?.error))) {
+        if (selected) this.acceptFile(selected)
+        this.redraw()
+        return
+      }
+      // 审批方式可能改变后续操作权限。候选先回填，完整命令再交给入口处理。
+      if (menu?.kind === "参数" && selected?.startsWith("/permissions ")) {
+        this.replace(selected)
+        this.redraw()
+        return
+      }
+      this.finish(selected ?? this.editor.join(""))
       return
     }
     if (name === "left") this.caret = Math.max(0, this.caret - 1)
@@ -776,20 +1215,27 @@ export class Terminal {
       if (name === "backspace" && this.caret > 0) this.editor.splice(--this.caret, 1)
       if (name === "delete") this.editor.splice(this.caret, 1)
       this.selection = this.offset = 0
+      this.dismissed = false
     } else if (name === "escape" || (key?.ctrl && name === "u")) {
       this.replace("")
       this.offset = 0
     } else if (key?.ctrl && name === "p" && this.pending.main && this.empty && !this.plain)
       this.replace("/")
     else if (name === "tab") {
-      if (choices[this.selection]) this.replace(choices[this.selection]! + " ")
+      if (selected && menu?.kind === "文件") this.acceptFile(selected)
+      else if (selected) this.replace(selected + " ")
       else if (this.commands.includes(this.editor.join(""))) this.insert(" ")
     } else if ((name === "up" || name === "down") && this.pending.main) {
+      if (menu && !choices.length) return
       if (choices.length)
-        this.selection = (this.selection + (name === "down" ? 1 : -1) + choices.length) % choices.length
+        this.selection =
+          (this.selection + (name === "down" ? 1 : -1) + choices.length) % choices.length
       else {
         if (!this.offset) this.scratch = this.editor.join("")
-        this.offset = Math.max(0, Math.min(this.past.length, this.offset + (name === "up" ? 1 : -1)))
+        this.offset = Math.max(
+          0,
+          Math.min(this.past.length, this.offset + (name === "up" ? 1 : -1))
+        )
         this.replace(this.offset ? this.past[this.past.length - this.offset]! : this.scratch)
       }
     } else if (s && !key?.ctrl && !key?.meta && s.charCodeAt(0) >= 32) this.insert(s)
@@ -797,16 +1243,18 @@ export class Terminal {
   }
   async approve(kind: string, detail: string) {
     this.finishReply()
-    this.line(" ◇ " + kind, "gold")
+    this.line(" ◇ " + kind, "notice")
     for (const s of wrap(detail, this.cols - 4)) this.row("   " + s)
     const answer = await this.input("   允许执行？[y/N] ")
+    if (this.lastTools.some((entry) => entry.ok === undefined)) this.thinking()
     return /^(y|yes|是)$/i.test(answer?.trim() ?? "")
   }
   async ask(question: string, options: string[], multi: boolean) {
     this.finishReply()
-    this.line(" ◇ " + question, "gold")
+    this.line(" ◇ " + question, "notice")
     options.forEach((v, i) => this.line("  " + (i + 1) + ". " + v))
     const answer = (await this.input(multi ? "多选，用逗号分隔  " : "回答  "))?.trim() ?? ""
+    if (this.lastTools.some((entry) => entry.ok === undefined)) this.thinking()
     if (options.length && /^[\d,， ]+$/.test(answer)) {
       const ids = answer.split(/[,，]/).map(Number)
       if ((!multi && ids.length > 1) || ids.some((i) => i < 1 || i > options.length))
