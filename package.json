@@ -1,6 +1,6 @@
 {
   "name": "zscode",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "恣肆 · 独立终端编程助手",
   "private": true,
   "type": "module",
