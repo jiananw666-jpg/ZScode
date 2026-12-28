@@ -6,12 +6,32 @@ import { execute, runShell, type CommandResult } from "./process.ts"
 
 type Approved = (signal: AbortSignal) => Promise<CommandResult>
 
-// 只解析单条、无展开的参数。自动执行时重新生成命令，绝不拼回原始脚本。
+// 每段分别校验，只用通过校验的参数重建命令。
 function words(source: string) {
   if (source.length > 2048 || /[\x00-\x1f\x7f|;&<>$`(){}@#*?\[\]“”‘’]/u.test(source)) return
   const parts = source.trim().match(/"[^"]*"|'[^']*'|[^\s'"]+/gu)
   if (!parts || parts.length > 12 || parts.join(" ") !== source.trim().replace(/ +/g, " ")) return
   return parts.map((v) => (/^['"]/.test(v) ? v.slice(1, -1) : v))
+}
+
+// 只允许目录列表投影为普通属性。禁止脚本块、表达式、额外管道和任意属性访问。
+function listingProjection(source: string) {
+  const match = /^ *Select-Object +(?:-Property +)?([A-Za-z]+(?: *, *[A-Za-z]+)*) *$/i.exec(source)
+  if (!match) return
+  const fields = match[1]!.split(/ *, */)
+  const properties = new Set([
+    "mode",
+    "name",
+    "length",
+    "fullname",
+    "extension",
+    "lastwritetime",
+    "creationtime",
+    "attributes",
+    "psiscontainer",
+  ])
+  if (!fields.every((s) => properties.has(s.toLowerCase()))) return
+  return " | Select-Object -Property " + fields.join(",")
 }
 
 const gitRead = new Map<string, RegExp>([
@@ -39,10 +59,15 @@ export function automaticCommand(
   files: ProjectFiles,
   timeout?: number
 ): Approved | undefined {
-  const tokens = words(command)
+  if (command.length > 2048 || /[\r\n]/.test(command)) return
+  const pipe = command.indexOf("|")
+  const projection = pipe < 0 ? "" : listingProjection(command.slice(pipe + 1))
+  if (projection === undefined) return
+  const tokens = words(pipe < 0 ? command : command.slice(0, pipe))
   if (!tokens) return
   const [first, ...args] = tokens
   const name = first?.toLowerCase()
+  if (projection && name !== "get-childitem") return
   const shell =
     (script: string): Approved =>
     (signal) =>
@@ -62,7 +87,9 @@ export function automaticCommand(
     if (!allow || !options.every((s) => allow.test(s))) return
     if (
       verb === "diff" &&
-      !options.some((s) => /^--(stat|name-only|name-status|check|shortstat|numstat|summary)$/.test(s))
+      !options.some((s) =>
+        /^--(stat|name-only|name-status|check|shortstat|numstat|summary)$/.test(s)
+      )
     )
       return
     if (verb === "rev-parse" && !options.length) return
@@ -120,7 +147,8 @@ export function automaticCommand(
   let file: string | undefined
   for (let i = 0; i < args.length; i++) {
     const key = args[i]!.toLowerCase()
-    if (cmd === "Get-ChildItem" && ["-file", "-directory", "-name"].includes(key)) options.push(key)
+    if (cmd === "Get-ChildItem" && ["-file", "-directory", "-name", "-force"].includes(key))
+      options.push(key)
     else if (cmd === "Get-Content" && key === "-raw") options.push("-Raw")
     else if (
       cmd === "Get-Content" &&
@@ -141,5 +169,5 @@ export function automaticCommand(
     if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return
     options.push("-Encoding", "UTF8")
   }
-  return shell([cmd, "-LiteralPath", quoted(path), ...options].join(" "))
+  return shell([cmd, "-LiteralPath", quoted(path), ...options].join(" ") + projection)
 }

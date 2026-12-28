@@ -1,53 +1,58 @@
-# ZScode 3.0.1 验证记录
+# 恣肆 ZScode 4.0.0 验收记录
 
-Windows x64，Node.js 24.14.0，Windows PowerShell 5.1，Git for Windows 2.56.0.windows.4，ripgrep 15.2.0。完整回归共 39 项，全部通过，零跳过。
+[逐项结果](verification.json) · [38 个工具及边界](architecture.md) · [交互预览](interaction.md) · [扩展示例](extensions.md)
 
-[逐项记录与实网抽样结果](verification.json) · [工具实现](../src/engine.ts) · [测试用例](../tests/tools.test.mjs)
+在 Windows x64 和 WSL 的 Alpine Linux x86_64 上分别完成类型检查、依赖自检和 117 项回归。两次各通过 117 项，失败、取消和跳过均为零。通过清单包含 38 个内置工具和两个样例 MCP 工具。`--tools-list` 报告注册表，`/tools` 报告当前会话实际可用的工具，两者可能不同。
 
-## 交互与审批
-
-- 实际启动 Windows 伪终端，验证输入中文、命令选择、粘贴换行、终止生成、清屏和恢复历史。检查深色及浅色显示，将宽度从 120 列缩至 58 列再恢复，另测 80 列及 42 列。[对话示例](conversation.png)和[审批选项](commands.png)根据终端输出绘制，示例对话连接本机测试服务。
-- 新配置在可信项目默认自动审批。验证实际写入、重新读取和编辑，以及单条目录查询、Git 状态和变更摘要、Node 语法检查和指定测试。自动审批未要求点击确认，切到手动后同样的命令要求确认。模拟拒绝复合命令、外发、删除和越界读取，检查目标文件未变。明确拒绝同一请求后，本轮不再重复询问。未信任目录中的单次命令无法自动写入。
-- 直接查询当前模型时验证调用次数为零，切换模型后立刻返回新标识。带其他任务的问题仍交给模型。官方接口同一测试请求使用版本展示名称返回 HTTP 400，改用 `deepseek-flash` 返回 HTTP 200。新版本在发出请求前规范化该名称。
-
-## 25 个工具分别做了什么
-
-完整验收在同一个工具执行入口记录成功返回，并与固定的 25 项清单比较。仅出现在帮助或模型参数中的名称不计入通过。
-
-| 工具 | 观察结果 |
+| 环境 | 依赖与实际验证 |
 | --- | --- |
-| Read、Write、Edit | 在临时项目创建中文文件，按行读取，替换后回读。外部写入后拒绝覆盖。 |
-| NotebookEdit | 真实插入、替换和删除 Jupyter v4 单元，清理过期输出，保留元数据。 |
-| Glob、Grep | 运行 rg，检查路径、忽略大小写、空结果、行号与凭证排除。 |
-| PowerShell、TaskStop | 本机命令写入文件并回读，检查错误退出和假密钥隔离。终止已运行的后台命令，确认延迟写入没有发生。另测中断子助手。 |
-| AskUserQuestion | 验证提问回传。另在交互终端选择第二个选项，确认收到选项内容。 |
-| EnterPlanMode、ExitPlanMode | 进入只读模式、拒绝写入、取消退出、确认退出，检查权限恢复。 |
-| EnterWorktree、ExitWorktree | 在空白测试仓库提交样例，向指定目录创建临时工作树，读取文件。目录有改动时拒绝移除。保留测试文件后，移除干净副本并核对 Git 登记。 |
-| Agent、ListAgents、SendMessage | 子助手读取单独的示例文件。主助手查询状态、按编号追问，核对返回的四位数字。 |
-| WebSearch、WebFetch | 用本机服务检查搜索参数与域名筛选，另实测在线搜索和抓取公开示例页。拒绝明文、回环和带凭证地址。 |
-| Skill | 对三个内置技能分别读取文件并核对发送给模型的指令。审查模式拦截模型提出的写请求。 |
-| Workflow、ReportFindings | 顺序执行多步操作，遇错停止。将核查结果保存到隔离目录并读取 JSON 核对。 |
-| CronCreate、CronList、CronDelete、ScheduleWakeup | 在独立进程的内存中创建、列出、取消和触发任务，推进测试时钟验证去重和一次性到期。没有创建系统计划任务。 |
+| Windows x64 | Node.js 24.14.0、Windows PowerShell 5.1、Git for Windows 2.56.0.windows.4、ripgrep 15.2.0，含 MinGit 的 Bash。验证 Windows 终端键盘、中文路径和最小 PATH 启动。 |
+| Alpine Linux 3.23 x86_64，WSL | 隔离目录内的 Node.js 24.24.0、PowerShell 7.5.5、Git 2.52.0、Bash 5.3.3、ripgrep 15.1.0 和 musl 原生依赖。验证源码运行，未制作 Linux 二进制包。 |
 
-## 服务验证范围
+## 如何复现
 
-完整回归使用本机 HTTP 测试服务提供可重复的模型响应。测试使用真实读写、命令、Git 和终端交互。另通过 DeepSeek 官方接口做了独立的收费抽样，验证 Flash 普通对话、模型列表和搜索，验证 Pro 主助手调用 Grep，子助手调用 Read、查询和追问，检查全部 5 次模型请求均包含规范全文。在线检索与网页读取也得到预期内容。未让在线模型自行选择全部 25 个工具。
+完整回归使用合成项目和可控的本机模型响应，不需要真实账号。测试会在 `.test-home` 下创建样例，单独的 Git 样例会创建和移除临时工作树。公网用例会读取 `https://example.com/`。需要自己的 Git 工作树测试目录时，请先按项目约定指定绝对路径。新建工作树不使用 C 盘。
 
-未验证其他操作系统、其他模型服务、生产环境或第三方扩展。进程内定时任务不会跨会话运行。不同模型对工具的选择可能不同。
-
-## 本机复现
-
-在便携包根目录运行，先用已批准的非 C 盘路径替换示例目录。脚本调用自带编译器和程序，在 `.test-home` 下创建独立样例，使用指定的工作树目录，联网部分只抓取 `https://example.com/`。无需真实密钥。
+**Windows**　先进入解压后的 `ZScode`。源码包先运行 `npm ci --ignore-scripts`。便携包可直接执行以下命令。
 
 ```powershell
-.\scripts\verify.ps1 -WorktreeRoot 'D:\YourApprovedTestFolder' -Web
+.\ZScode.cmd --doctor
+powershell.exe -NoProfile -NonInteractive -File .\scripts\verify.ps1 -WorktreeRoot 'D:\ZScode\.test-home\worktrees' -Web
 ```
 
-如未启用 `-Web`，公开网页测试会跳过。开发环境运行 `npm run verify` 默认还会跳过工作树，须先指定 `ZSCODE_TEST_WORKTREE_ROOT`。检查输出中的 `successful` 和 `notIncluded` 可以确认当次实际覆盖清单。
+**Linux 源码**　先安装首页列出的系统依赖，确认 `pwsh`、`bash`、`git` 和 `rg` 在 PATH 上。下面的工作树路径使用开发机的 WSL 挂载位置。请按本地约定替换。
 
-下列两条命令仅在需要测试官方在线服务时手动运行。会使用已配置的账户及额度。使用本地示例项目，不读取所在业务项目的文件。
+```bash
+npm ci --ignore-scripts
+node src/cli.ts --doctor
+export ZSCODE_TEST_WORKTREE_ROOT=/mnt/d/ZScode/.test-home/worktrees
+export ZSCODE_TEST_WEB=1
+npm run verify
+```
+
+没有指定 `ZSCODE_TEST_WORKTREE_ROOT` 或未启用公网访问时，对应用例会明确跳过。完整运行应看到 `notIncluded` 为空，`fail` 和 `skipped` 均为 0。测试名称见 [JSON 清单](verification.json)。
+
+## 检查了哪些容易出错的地方
+
+| 场景 | 核对结果 |
+| --- | --- |
+| 写入后网络中断 | 连续 500、503 后重试、请求取消和异常退出，回读实际文件、会话及回退点。未完成的模型工具请求不执行。 |
+| 并发与恢复 | 四个进程续接同一会话，逐条核对轮次、工具配对和用量。多个进程基于同一个旧版本改同一文件时，只有一个能写入。 |
+| 长期记忆和压缩 | 跨会话核验用户、项目、角色、关联主题及开关。超过默认预算的历史分批生成摘要，保留近期问答和原始记录。 |
+| 文件操作 | 中文文本、部分读取、冲突、Notebook、PNG 解码、指定 PDF 页、Grep 前后文。回退时遇到后续修改会拒绝覆盖。 |
+| 助手和工作流 | 并行和后台任务、追问、取消、依赖循环、计时去重、脚本限制、断点续跑。涉及写入的未知步骤不会自动重放。 |
+| 扩展与编辑器 | 本地 stdio、HTTP 和分片 SSE 的 MCP 服务，异步结果、动态清单和断线隔离。真实 TypeScript 语言服务，技能、角色、插件及钩子。 |
+| 终端及集成 | 中文输入、窄屏、引用、命令补全、详情收起后保留草稿、JSON 多轮控制与审批。另用 Windows ConPTY 验证实际按键及文件回退。 |
+
+## 在线模型抽样
+
+以下命令会使用单独配置的真实服务额度，按需运行。源码环境可把 `.\vendor\node\node.exe` 换成 `node`。
 
 ```powershell
-.\vendor\node\node.exe scripts/service-check.mjs --live
-.\vendor\node\node.exe scripts/live-smoke.mjs --agent --web --chat
+.\vendor\node\node.exe scripts/live-smoke.mjs --full --stream --flash --chat --vision
+.\vendor\node\node.exe scripts/live-smoke.mjs --full --stream --chat --agent --web
 ```
+
+实测 DeepSeek Flash 和 Pro 的主请求都带完整编码规范和 38 个工具定义。两种模型都自主调用 Grep 并返回样例内容。Flash 通过 Read 获取合成图片并识别颜色。Pro 的测试程序另行调用 Agent、ListAgents 和 SendMessage，子助手读文件并在追问时保留信息。程序同时调用真实搜索和网页读取。
+
+38 个内置工具的逐项成功来自工具回归。在线测试只抽查以上场景，模型对其他任务的选择不固定。扩展互操作性使用可控的样例服务验证，其他服务、架构、真实生产负载和断电场景仍需各自验证。

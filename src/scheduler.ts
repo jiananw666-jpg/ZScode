@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 
+import { changeJSON } from "./state.ts"
+import { readJSON } from "./config.ts"
 interface Scheduled {
+  durable?: boolean
   id: string
   prompt: string
   recurring: boolean
@@ -45,48 +48,87 @@ function parseCron(cron: string) {
 }
 
 export class Scheduler {
-  private tasks = new Map<string, { data: Scheduled; match?: (d: Date) => boolean }>()
+  private path?: string
+  private local: Scheduled[] = []
+  constructor(path?: string) {
+    this.path = path
+  }
+  private recorded() {
+    return this.path ? readJSON<Scheduled[]>(this.path, []) : []
+  }
   add(
     prompt: string,
     timing: { cron: string; recurring: boolean } | { delay: number },
-    now = Date.now()
+    now = Date.now(),
+    durable = false
   ) {
-    if (!prompt.trim() || this.tasks.size >= 32) throw Error("任务内容为空或数量超过限制")
-    const id = randomUUID().slice(0, 12)
-    const data: Scheduled = { id, prompt, created: now, recurring: false }
+    if (!prompt.trim() || this.list().length >= 32) throw Error("任务内容为空或数量超过限制")
+    const data: Scheduled = {
+      id: randomUUID().slice(0, 12),
+      prompt,
+      created: now,
+      recurring: false,
+    }
     if ("delay" in timing) {
-      data.wakeAt = now + 1000 * timing.delay
-      this.tasks.set(id, { data })
+      if (!Number.isInteger(timing.delay) || timing.delay < 1 || timing.delay > 604800)
+        throw Error("延迟秒数应为 1 到 604800")
+      data.wakeAt = now + timing.delay * 1000
     } else {
+      parseCron(timing.cron)
       data.cron = timing.cron
       data.recurring = timing.recurring
-      this.tasks.set(id, { data, match: parseCron(data.cron) })
     }
+    if (durable) {
+      if (!this.path) throw Error("未启用会话持久化，无法保存定时任务")
+      data.durable = true
+      changeJSON<Scheduled[]>(this.path, [], (tasks) => {
+        if (tasks.length >= 32) throw Error("定时任务超过限制")
+        tasks.push(data)
+      })
+    } else this.local.push(data)
     return { ...data }
   }
   list() {
-    return [...this.tasks.values()].map((t) => ({ ...t.data }))
+    return [...this.local, ...this.recorded()].map((t) => ({ ...t }))
   }
   remove(id: string) {
-    if (!this.tasks.delete(id)) throw Error("找不到任务 " + id)
+    function removeOne(tasks: Scheduled[]) {
+      const i = tasks.findIndex((t) => t.id === id)
+      if (i < 0) throw Error("找不到任务 " + id)
+      tasks.splice(i, 1)
+    }
+    if (this.local.some((t) => t.id === id) || !this.path) removeOne(this.local)
+    else changeJSON<Scheduled[]>(this.path, [], removeOne)
     return { cancelled: id }
+  }
+  clearWakeups() {
+    const ids = this.list()
+      .filter((t) => t.wakeAt !== undefined)
+      .map((t) => t.id)
+    for (const id of ids) this.remove(id)
+    return { cancelled: ids }
   }
   due(now = Date.now()) {
     const minute = Math.floor(now / 60000),
       due: Scheduled[] = []
-    for (const [id, { data, match }] of this.tasks) {
-      if (
-        data.wakeAt !== undefined
-          ? data.wakeAt > now
-          : minute <= Math.floor(data.created / 60000) ||
-            data.lastMinute === minute ||
-            !match?.(new Date(now))
+    function ready(t: Scheduled) {
+      if (t.wakeAt !== undefined) return t.wakeAt <= now
+      return (
+        minute > Math.floor(t.created / 60000) &&
+        minute > (t.lastMinute ?? -1) &&
+        !!t.cron &&
+        parseCron(t.cron)(new Date(now))
       )
-        continue
-      if (!data.recurring) this.tasks.delete(id)
-      else data.lastMinute = minute
-      due.push({ ...data })
     }
+    function claim(tasks: Scheduled[]) {
+      for (const t of tasks.filter(ready)) {
+        if (!t.recurring) tasks.splice(tasks.indexOf(t), 1)
+        else t.lastMinute = minute
+        due.push({ ...t })
+      }
+    }
+    claim(this.local)
+    if (this.path && this.recorded().some(ready)) changeJSON<Scheduled[]>(this.path, [], claim)
     return due
   }
 }

@@ -1,37 +1,38 @@
 {
-  "version": "3.0.1",
-  "platform": "Windows x64",
-  "runtime": "Node.js 24.14.0",
-  "source": "scripts/verify.ps1 -WorktreeRoot <approved-folder> -Web",
-  "successful": [
-    "Agent",
-    "AskUserQuestion",
-    "CronCreate",
-    "CronDelete",
-    "CronList",
-    "Edit",
-    "EnterPlanMode",
-    "EnterWorktree",
-    "ExitPlanMode",
-    "ExitWorktree",
-    "Glob",
-    "Grep",
-    "ListAgents",
-    "NotebookEdit",
-    "PowerShell",
-    "Read",
-    "ReportFindings",
-    "ScheduleWakeup",
-    "SendMessage",
-    "Skill",
-    "TaskStop",
-    "WebFetch",
-    "WebSearch",
-    "Workflow",
-    "Write"
+  "version": "4.0.0",
+  "platforms": [
+    {
+      "system": "Windows x64",
+      "runtime": "Node.js 24.14.0",
+      "command": "scripts/verify.ps1 -WorktreeRoot <approved-folder> -Web"
+    },
+    {
+      "system": "WSL / Alpine Linux 3.23 x86_64",
+      "runtime": "Node.js 24.24.0",
+      "command": "ZSCODE_TEST_WORKTREE_ROOT=<approved-folder> ZSCODE_TEST_WEB=1 npm run verify"
+    }
   ],
-  "notIncluded": [],
-  "cases": [
+  "count": 117,
+  "pass": 117,
+  "fail": 0,
+  "skipped": 0,
+  "checks": [
+    "标准输入多轮消息按序响应，前一轮结果可见，单独查询状态",
+    "标准输入工具审批和业务提问分开回传，只有显式 true 允许写入",
+    "取消等待审批的请求、拒绝过期回执、后续任务可运行",
+    "只接收用户消息与约定控制指令，输入关闭后不自动同意也不挂起",
+    "MCP HTTP 会话头、异步任务、SSE 分片、分页与关闭",
+    "工具检索实际改变下一次模型请求，MCP 刷新与输入验证生效",
+    "严格模式只加载显式清单，单个服务失败不影响其他工具和聊天",
+    "本机 MCP 请求被中断时通知服务，服务可继续接收下一次请求",
+    "技能按用户和项目自动发现，支持参数、角色、只读限制和显式插件目录",
+    "全局与插件 Hooks 接收 JSON、修改输入后重新验证、显式拒绝和失败回调",
+    "只读或禁用条件始终生效，项目扩展不能自行启动服务",
+    "Monitor 通过真实回环 WebSocket 收到事件并能停止",
+    "真实 CLI：项目技能进入模型请求，严格 MCP 与插件目录按参数加载",
+    "直接以规划模式启动时，只有用户确认退出后才连 MCP，二次切换不会重复启动",
+    "退出规划时显式服务清单无效仍保持只读，修正后可以再试",
+    "MCP 运行中刷新清单失败，停用旧定义，其余服务和下一轮仍可用",
     "从上级启动时排除用户配置及私人目录，公开项目仍可搜索",
     "摘要只收文字，模型返回工具请求也不会执行，旧会话与规划权限不变",
     "确认期间内容变化时停止，不覆盖外部写入",
@@ -39,8 +40,48 @@
     "退出切换会话时清空会话内的计时记录，切换工作树前拦截未完任务",
     "审查时真实拦截写请求，正常任务恢复原来的工具集",
     "自动审批执行项目编辑、实际 Git 查询、只读命令和显式 Node 单测，未弹确认",
-    "自动审批只接受清单中的单条命令，越界读、删除、联网、写重定向、拼接和未知脚本仍需确认",
+    "目录列表允许 -Force 和属性投影，脚本、额外管道与越界路径仍需审批",
+    "免确认适用脚本、文件和会话任务，显式禁用、路径检查与只读模式仍有效",
+    "自动审批遇到越界读、删除、联网、写重定向、拼接和未知脚本仍需确认",
     "同一轮明确拒绝后不再追问，下一轮仍可重新决定，手动模式保持审批",
+    "用户手册的只读任务图、技能、子助手、钩子、脚本和接入样例可执行",
+    "新手示例直接调用 SDK 和逐行 JSON 命令，文档列出当前所有内置工具",
+    "同一批读取交叠、写入后再读，以请求编号跟踪并按模型顺序配对",
+    "长输出保存全文、恢复可查、分支独立且不持久化时不写入",
+    "默认预算下超过 36 万字自动分批压缩，摘要跨终端续用，早期原文保留",
+    "HTTP 503 仅重试模型请求，写文件只执行一次，400 不重试",
+    "流式响应取消或半途断线不触发未完成的工具调用，之后可以继续",
+    "续聊旧副本不能覆盖另一终端已完成的子任务",
+    "后台助手有序接收追加消息，前台可查、可取消，消息不能扩大权限",
+    "未命名的自定义子助手按角色跨会话学习，其他角色与禁用记忆的请求不读取",
+    "模型在一轮中调用只读技能，后面的写入立即受限，下一轮权限复原",
+    "多个进程从相同版本同时编辑同一文件，只有一个成功写入且可回退",
+    "意外终止时已过期的独占锁可恢复，异常执行会释放锁",
+    "隔离子助手切换到登记的 Git 工作树，续聊重新核验，拒绝移除外部工作树",
+    "SDK 单次请求、接续多轮、禁用项与取消信号",
+    "直接启动工作流也保存可恢复会话，串行可写子助手异常禁止自动重放",
+    "后台助手结束后用量合入最新会话，另一终端新增的对话及缓存用量不丢失",
+    "按响应读取命中缓存的输入，不计入两次，也不伪造未定价的成本",
+    "子助手可选复制父对话文本，但不复制工具与图片，主题资料按子任务检索",
+    "写入后持续 HTTP 500，重启仍保留结果和检查点，拒绝异常终止的工具响应",
+    "后台与并行助手改由前台追问或恢复会话后，不能获得写入与命令工具",
+    "子助手自动摘要保持该角色的模型与用量归属，主会话用量单独统计",
+    "完整 JSON 里缺少结束标识的工具不会执行，也拒绝只声明调用但无工具的响应",
+    "执行后服务中断，结果和检查点可恢复，不重放修改",
+    "一轮多文件修改保留最早版本，后续外部修改阻止整组误回退",
+    "四个独立进程同时续聊同一会话，所有轮次、工具配对和用量都保留",
+    "程序异常退出后恢复未完成轮次，落盘工具结果仍在",
+    "按用户、项目和子助手隔离记忆，可更新、关闭、删除和加载关联文件",
+    "不持久化时不创建会话、持久任务、记忆和检查点",
+    "自动滚动摘要保留原始历史、重点和最新问题，失败可恢复",
+    "清单增删、依赖、负责人、非法环、跨进程状态刷新",
+    "持久 cron 与延迟唤醒只被一个终端领取，进程内任务不随其他终端恢复",
+    "工作流按依赖执行、失败后恢复，跳过已经成功的写入",
+    "并行子助手受只读约束，独立记忆和历史在续聊后保留",
+    "Bash 数组、失败、取消与 Monitor 实时消息、命令白名单",
+    "PNG 实际解码、视觉开关与真实 HTTP 消息形状",
+    "PDF 只读取所选页、Grep 上下文和分页",
+    "只看到片段时可局部修改，但不能借此覆盖整份文件，分段读完同一版本后才可重写",
     "全新目录启动，便携版在最小系统路径下正常运行",
     "多次启动保留偏好、凭证、历史与自定义规范，支持两个模型简称",
     "交互流式输出与工具参数增量，多轮真实调用，规则全文逐次发送",
@@ -48,13 +89,19 @@
     "拒绝向自定义端点转发 DeepSeek 私有凭证",
     "权限白名单、只读规划和受限模式生效，模型不能越权创建文件",
     "旧版恣肆记录按项目和会话 ID 显式恢复，只导入文本",
-    "笑眼像素版 · 8 帧、暗色浅色、窄窗口和无色终端",
+    "工具预览隐藏常见凭证，剥离控制符，不改写普通命令与文本",
+    "首次只读、低行数与调整窗口后保持权限标签和完整的图形",
+    "黑白启动页按可用空间布局，纯文本和未知终端不会收到图像指令",
+    "终端线稿按条带逐帧显示，黑白色阶、图像边界与最终静帧一致",
     "损坏的设置明确报错，旧文件保持不变",
+    "能力提问就地回答，仅列当前工具，不读项目或请求服务，复合任务仍交给模型",
+    "免确认启动参数、配置、覆盖优先级和受限模式在无信任记录的新项目中保持一致",
     "模型提问离线读取会话设置，切换后立即更新，复合任务仍然发往模型",
     "命令行别名修正并离线返回 JSON，不产生模型用量",
     "终端宽度按字形计，窄屏标题、双宽文字、换行、历史和命令列表相容",
     "单次命令仅在已信任的目录自动落盘，明确手动与受限模式仍有效",
-    "工具注册表与 25 项验收清单一一对应",
+    "详细模式的非交互诊断只写标准错误，JSON 与会话内容保持隔离",
+    "工具注册表与 38 项验收清单一一对应",
     "Read, Write, Edit · 实际创建并回读中文与换行，拒绝并发覆盖",
     "NotebookEdit · 增改删单元，移除失效输出并保留元数据",
     "Glob, Grep · 实际调用包内 rg，命中中文文件和行号，排除私密文件",
@@ -70,109 +117,210 @@
     "WebFetch · 拒绝本机、明文和私网地址",
     "拒绝路径越界、冒名覆盖和被禁工具，包括工作流内的调用",
     "公开网页实测 · WebFetch",
-    "核对成功执行清单"
+    "Bash、Monitor、清单、记忆和动态加载直接执行",
+    "MCP 子进程握手、服务分页、资源读取、异步调用和取回结果",
+    "真实 TypeScript 服务查找函数定义、引用、诊断与更新",
+    "核对成功执行清单",
+    "文字首屏不随窗口放大，路径和命令适配窄屏，纯文本不带终端指令",
+    "命令先匹配名称前缀，也可按中文提示筛选，不改写完整命令或自由参数",
+    "文件引用与发送语法一致，保留句首、空格、中文路径及八个引用上限",
+    "只列所在层级的可见项目文件，拒绝越界和配置目录",
+    "筛选无结果有反馈，Esc 只收起，中文草稿能换行和重绘",
+    "目录逐级补全，回车选中文件不会提前提交",
+    "关闭文件候选后不展示目录内容",
+    "工具返回与拒绝分开显示，摘要脱敏，切换调用并收起后保留草稿",
+    "候选中的审批方式必须先回填，不能用前缀直接改变权限",
+    "脚本工作流动态发现项目项，控制并发、传递结构化数据、保留顺序和结果",
+    "脚本工作流失败后重启，复用已完成的助手结果，保持上下文隔离",
+    "脚本没有宿主进程、文件、网络和模块访问权限，可中止耗时脚本",
+    "脚本可写步骤服从相同审批，禁用工具和只读分派不放行"
   ],
-  "serviceCheck": {
-    "source": "scripts/service-check.mjs --live",
-    "selected": "deepseek-flash",
-    "tests": [
-      {
-        "name": "models",
-        "ok": true,
-        "pro": true,
-        "flash": true
+  "successful": [
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitPlanMode",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "LSP",
+    "ListAgents",
+    "ListMcpResourcesTool",
+    "McpTaskCheck",
+    "Memory",
+    "Monitor",
+    "NotebookEdit",
+    "PowerShell",
+    "Read",
+    "ReadMcpResourceTool",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Skill",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+    "mcp__demo__echo",
+    "mcp__demo__wait"
+  ],
+  "notIncluded": [],
+  "registeredTools": 38,
+  "onlineChecks": [
+    {
+      "model": "deepseek-flash",
+      "result": {
+        "vision": true,
+        "main": true
       },
-      {
-        "name": "model",
-        "ok": true,
-        "model": "deepseek-flash",
-        "tokens": 15
-      },
-      {
-        "name": "WebSearch",
-        "ok": true,
-        "count": 2
-      }
-    ]
-  },
-  "liveSample": {
-    "source": "scripts/live-smoke.mjs --agent --web --chat",
-    "model": "deepseek-v4-pro",
-    "result": {
-      "child": true,
-      "list": true,
-      "followup": true,
-      "web": true,
-      "main": true
+      "calls": [
+        {
+          "name": "Read",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "Grep",
+          "ok": true,
+          "child": false
+        }
+      ],
+      "replies": [
+        {
+          "model": "deepseek-flash",
+          "input": 5807,
+          "output": 38,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        },
+        {
+          "model": "deepseek-flash",
+          "input": 6126,
+          "output": 1,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        },
+        {
+          "model": "deepseek-flash",
+          "input": 6155,
+          "output": 72,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        },
+        {
+          "model": "deepseek-flash",
+          "input": 6260,
+          "output": 7,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        }
+      ]
     },
-    "calls": [
-      {
-        "name": "Read",
-        "ok": true,
-        "child": true
+    {
+      "model": "deepseek-v4-pro",
+      "result": {
+        "child": true,
+        "list": true,
+        "followup": true,
+        "web": true,
+        "main": true
       },
-      {
-        "name": "Agent",
-        "ok": true,
-        "child": false
-      },
-      {
-        "name": "ListAgents",
-        "ok": true,
-        "child": false
-      },
-      {
-        "name": "SendMessage",
-        "ok": true,
-        "child": false
-      },
-      {
-        "name": "WebSearch",
-        "ok": true,
-        "child": false
-      },
-      {
-        "name": "WebFetch",
-        "ok": true,
-        "child": false
-      },
-      {
-        "name": "Grep",
-        "ok": true,
-        "child": false
-      }
-    ],
-    "replies": [
-      {
-        "model": "deepseek-v4-pro",
-        "input": 1648,
-        "output": 44,
-        "full": true
-      },
-      {
-        "model": "deepseek-v4-pro",
-        "input": 1733,
-        "output": 7,
-        "full": true
-      },
-      {
-        "model": "deepseek-v4-pro",
-        "input": 1756,
-        "output": 2,
-        "full": true
-      },
-      {
-        "model": "deepseek-v4-pro",
-        "input": 1905,
-        "output": 46,
-        "full": true
-      },
-      {
-        "model": "deepseek-v4-pro",
-        "input": 1984,
-        "output": 7,
-        "full": true
-      }
-    ]
-  }
+      "calls": [
+        {
+          "name": "Read",
+          "ok": true,
+          "child": true
+        },
+        {
+          "name": "Agent",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "ListAgents",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "SendMessage",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "WebSearch",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "WebFetch",
+          "ok": true,
+          "child": false
+        },
+        {
+          "name": "Grep",
+          "ok": true,
+          "child": false
+        }
+      ],
+      "replies": [
+        {
+          "model": "deepseek-v4-pro",
+          "input": 2289,
+          "output": 44,
+          "full": true,
+          "tools": 10,
+          "stream": false
+        },
+        {
+          "model": "deepseek-v4-pro",
+          "input": 2374,
+          "output": 7,
+          "full": true,
+          "tools": 10,
+          "stream": false
+        },
+        {
+          "model": "deepseek-v4-pro",
+          "input": 2397,
+          "output": 2,
+          "full": true,
+          "tools": 10,
+          "stream": false
+        },
+        {
+          "model": "deepseek-v4-pro",
+          "input": 5827,
+          "output": 57,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        },
+        {
+          "model": "deepseek-v4-pro",
+          "input": 5917,
+          "output": 7,
+          "full": true,
+          "tools": 38,
+          "stream": true
+        }
+      ]
+    }
+  ]
 }

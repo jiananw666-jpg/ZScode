@@ -35,13 +35,16 @@ export function safeEnv() {
     "ProgramFiles",
     "ProgramFiles(x86)",
     "ProgramData",
+    "ICU_DATA",
   ]
   const root = process.env.SystemRoot ?? "C:\\Windows"
   return {
     ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
     PATH:
       windows && existsSync(join(ROOT, "vendor", "node", "node.exe"))
-        ? [join(root, "System32"), join(root, "System32", "WindowsPowerShell", "v1.0"), root].join(";")
+        ? [join(root, "System32"), join(root, "System32", "WindowsPowerShell", "v1.0"), root].join(
+            ";"
+          )
         : process.env.PATH,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
@@ -122,7 +125,9 @@ export async function fixture(respond) {
         return
       }
       const { message } = await respond(body, requests)
-      const choices = [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }]
+      const choices = [
+        { index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" },
+      ]
       const usage = { prompt_tokens: 7, completion_tokens: 1 }
       if (!body.stream) {
         res.writeHead(200, { "content-type": "application/json" })
@@ -148,7 +153,10 @@ export async function fixture(respond) {
                       index,
                       id: c.id,
                       type: c.type,
-                      function: { name: c.function.name, arguments: c.function.arguments.slice(0, 4) },
+                      function: {
+                        name: c.function.name,
+                        arguments: c.function.arguments.slice(0, 4),
+                      },
                     },
                   ],
                 },
@@ -211,6 +219,8 @@ export async function gitTestRepo(project, worktreeRoot) {
     return r.stdout
   }
   await git("init", "-b", "main")
+  // 将测试仓库的换行规则固定下来，避免系统与隔离 Git 配置不同导致虚假脏文件。
+  await git("config", "--local", "core.autocrlf", "false")
   writeFileSync(join(project, "AGENTS.md"), "ZSCODE_WORKTREE_ROOT=" + worktreeRoot + "\n")
   writeFileSync(join(project, "hello.txt"), "example for isolated worktree")
   await git("add", "--", "hello.txt", "AGENTS.md")

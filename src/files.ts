@@ -3,6 +3,7 @@ import { randomUUID, createHash } from "node:crypto"
 import { dirname, relative, resolve, isAbsolute, sep } from "node:path"
 import { atomicWrite, bin, windows } from "./config.ts"
 import { execute } from "./process.ts"
+import { locked, projectId } from "./state.ts"
 import { requiredText, type Args } from "./schema.ts"
 
 export function inside(root: string, path: string) {
@@ -76,7 +77,11 @@ export function projectPath(root: string, target: string, configDir?: string) {
     try {
       if (lstatSync(node).isSymbolicLink()) throw Error("不能穿过符号链接或联接点")
       const actual = realpathSync.native(node)
-      if (!inside(base, actual) || sensitive(base, actual) || (configDir && inside(configDir, actual)))
+      if (
+        !inside(base, actual) ||
+        sensitive(base, actual) ||
+        (configDir && inside(configDir, actual))
+      )
         throw Error("实际路径不在项目范围内")
       break
     } catch (e) {
@@ -87,9 +92,10 @@ export function projectPath(root: string, target: string, configDir?: string) {
   return dest
 }
 
-function fileText(path: string) {
+function fileText(path: string, large = false) {
   const info = statSync(path)
-  if (!info.isFile() || info.size > 4 * 1024 * 1024) throw Error("仅支持 4 MiB 内的文本文件")
+  if (!info.isFile() || info.size > (large ? 32 : 4) * 1024 * 1024)
+    throw Error("仅支持 " + (large ? 32 : 4) + " MiB 内的文本文件")
   const bytes = readFileSync(path)
   if (bytes.includes(0)) throw Error("不支持二进制文件")
   try {
@@ -155,7 +161,21 @@ function changeCell(input: Args, raw: string) {
 export class ProjectFiles {
   root: string
   private configDir: string
-  private seen = new Map<string, string>()
+  private seen = new Map<string, { hash: string; ranges: [number, number][] }>()
+  private remember(file: string, raw: string, start: number, end: number) {
+    const hash = digest(raw),
+      prior = this.seen.get(file)
+    const ranges = prior?.hash === hash ? prior.ranges : []
+    ranges.push([start, end])
+    ranges.sort((a, b) => a[0] - b[0])
+    const merged: [number, number][] = []
+    for (const range of ranges) {
+      const last = merged.at(-1)
+      if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
+      else merged.push(range)
+    }
+    this.seen.set(file, { hash, ranges: merged })
+  }
   constructor(root: string, dir: string) {
     this.root = realpathSync.native(root)
     this.configDir = realpathSync.native(dir)
@@ -163,9 +183,16 @@ export class ProjectFiles {
   path(p: string) {
     return projectPath(this.root, p, this.configDir)
   }
+  transaction<T>(update: () => T) {
+    // 多个终端和回退共用项目写锁，只在最终核对及落盘时持有。
+    return locked(
+      resolve(this.configDir, "locks", projectId(windows ? this.root.toLowerCase() : this.root)),
+      update
+    )
+  }
   read(input: Args) {
     const file = this.path(requiredText(input, "file_path"))
-    const raw = fileText(file)
+    const raw = fileText(file, input.allow_large === true)
     const lines = raw.split(/\r?\n/)
     const start = Number(input.offset ?? 1) - 1,
       limit = Number(input.limit ?? 500)
@@ -173,7 +200,8 @@ export class ProjectFiles {
       .slice(start, start + limit)
       .map((v, i) => String(start + i + 1) + "\t" + v)
       .join("\n")
-    if (content.length <= 58000 && start < lines.length) this.seen.set(file, digest(raw))
+    if (content.length <= 58000 && start < lines.length)
+      this.remember(file, raw, start, Math.min(start + limit, lines.length))
     return {
       file: relative(this.root, file),
       lineCount: lines.length,
@@ -181,7 +209,17 @@ export class ProjectFiles {
       more: content.length > 58000 || start + limit < lines.length,
     }
   }
-  async write(name: string, input: Args, confirm: (path: string, detail: string) => Promise<void>) {
+  async write(
+    name: string,
+    input: Args,
+    confirm: (path: string, detail: string) => Promise<void>,
+    snapshot?: (
+      path: string,
+      before: string | null,
+      after: string,
+      mode: number
+    ) => string | undefined
+  ) {
     const target = requiredText(input, name === "NotebookEdit" ? "notebook_path" : "file_path")
     const dest = this.path(target)
     if (name === "NotebookEdit" && !dest.toLowerCase().endsWith(".ipynb"))
@@ -189,8 +227,13 @@ export class ProjectFiles {
     const existed = existsSync(dest)
     if (!existed && name !== "Write") throw Error("目标不存在")
     const old = existed ? fileText(dest) : ""
-    if (existed && this.seen.get(dest) !== digest(old))
-      throw Error("需要先读取最新内容，避免覆盖其他修改")
+    const read = this.seen.get(dest)
+    if (existed && read?.hash !== digest(old)) throw Error("需要先读取最新内容，避免覆盖其他修改")
+    const full =
+      !existed ||
+      (!!read && read.ranges[0]?.[0] === 0 && read.ranges[0][1] >= old.split(/\r?\n/).length)
+    if (name === "Write" && !full)
+      throw Error("仅查看过部分内容，不能覆盖全文。请分段读完文件或用 Edit 局部修改")
     let text: string
     if (name === "Write") text = input.content as string
     else if (name === "Edit") {
@@ -216,17 +259,27 @@ export class ProjectFiles {
           String(input.new_string).slice(0, 900)
         : text.slice(0, 1200))
     await confirm(dest, description)
-    if (
-      this.path(target) !== dest ||
-      existsSync(dest) !== existed ||
-      (existed && fileText(dest) !== old)
-    )
-      throw Error("确认期间文件已变化，请先重新读取")
-    mkdirSync(dirname(dest), { recursive: true })
-    this.path(target)
-    atomicWrite(dest, text, existed ? statSync(dest).mode & 0o777 : 0o600)
-    this.seen.set(dest, digest(text))
-    return { changed: true, path: relative(this.root, dest), bytes: Buffer.byteLength(text) }
+    return this.transaction(() => {
+      if (
+        this.path(target) !== dest ||
+        existsSync(dest) !== existed ||
+        (existed && fileText(dest) !== old)
+      )
+        throw Error("确认期间文件已变化，请先重新读取")
+      mkdirSync(dirname(dest), { recursive: true })
+      this.path(target)
+      const mode = existed ? statSync(dest).mode & 0o777 : 0o600
+      const checkpoint = snapshot?.(dest, existed ? old : null, text, mode)
+      atomicWrite(dest, text, mode)
+      if (full) this.remember(dest, text, 0, text.split(/\r?\n/).length)
+      else this.seen.set(dest, { hash: digest(text), ranges: [] })
+      return {
+        changed: true,
+        ...(checkpoint ? { checkpoint } : {}),
+        path: relative(this.root, dest),
+        bytes: Buffer.byteLength(text),
+      }
+    })
   }
   async search(name: string, input: Args, signal: AbortSignal) {
     const path = this.path(String(input.path ?? "."))
@@ -245,12 +298,18 @@ export class ProjectFiles {
     else {
       if (input.glob) args.push("--glob", String(input.glob))
       if (input["-i"]) args.push("-i")
+      if (input.type) args.push("--type", requiredText(input, "type"))
+      if (input.multiline) args.push("--multiline", "--multiline-dotall")
+      if (input["-o"]) args.push("--only-matching")
       if (input.output_mode === "count") args.push("-c")
       else if (input.output_mode === "files_with_matches") args.push("-l")
       else {
         if (input["-n"] !== false) args.push("-n")
         args.push("-H", "--max-columns", "1000", "--max-columns-preview")
-        if (input["-C"]) args.push("-C", String(input["-C"]))
+        const both = input["-C"] ?? input.context
+        if (both !== undefined) args.push("-C", String(both))
+        if (input["-A"] !== undefined) args.push("-A", String(input["-A"]))
+        if (input["-B"] !== undefined) args.push("-B", String(input["-B"]))
       }
       args.push("-e", pattern)
     }
@@ -283,6 +342,7 @@ export class ProjectFiles {
       throw Error(output.stderr || "搜索失败，请检查文件权限")
     const lines = output.stdout ? output.stdout.split(/\r?\n/) : []
     const limit = Number(input.limit ?? input.head_limit ?? 180)
-    return { matches: lines.slice(0, limit), more: lines.length > limit }
+    const start = Number(input.offset ?? 0)
+    return { matches: lines.slice(start, start + limit), more: lines.length > start + limit }
   }
 }

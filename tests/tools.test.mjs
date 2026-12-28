@@ -19,10 +19,16 @@ import { definitions } from "../src/schema.ts"
 import { fresh, localConfig, fixture, call, reply, gitTestRepo } from "./helpers.mjs"
 const worktreeRoot = process.env.ZSCODE_TEST_WORKTREE_ROOT
 const coverage = new Set()
-const expected =
+const originalTools =
   "Agent AskUserQuestion CronCreate CronDelete CronList Edit EnterPlanMode EnterWorktree ExitPlanMode ExitWorktree Glob Grep ListAgents NotebookEdit PowerShell Read ReportFindings ScheduleWakeup SendMessage Skill TaskStop WebFetch WebSearch Workflow Write".split(
     " "
   )
+const expected = [
+  ...originalTools,
+  ..."Bash Monitor TaskCreate TaskGet TaskList TaskUpdate TodoWrite ToolSearch McpTaskCheck Memory ListMcpResourcesTool ReadMcpResourceTool LSP".split(
+    " "
+  ),
+].sort()
 const events = {
   confirm: async () => true,
   ask: async () => "测试用的选项",
@@ -37,10 +43,10 @@ function engine(t, opts = {}) {
   t.after(() => app.close())
   return { ...fs, app, cfg }
 }
-test("工具注册表与 25 项验收清单一一对应", (t) => {
+test("工具注册表与 38 项验收清单一一对应", (t) => {
   const { app } = engine(t)
   assert.deepEqual(app.names.slice().sort(), expected)
-  assert.equal(definitions.length, 25)
+  assert.equal(definitions.length, 38)
 })
 test("Read, Write, Edit · 实际创建并回读中文与换行，拒绝并发覆盖", async (t) => {
   const { app, project } = engine(t)
@@ -202,7 +208,11 @@ test("Agent, SendMessage, ListAgents · 独立子会话实际调用 Read 并按�
     },
   })
   writeFileSync(join(project, "team.txt"), "真实文件 871")
-  const agent = await app.call("Agent", { name: "探查", subagent_type: "Explore", prompt: "读取文件" })
+  const agent = await app.call("Agent", {
+    name: "探查",
+    subagent_type: "Explore",
+    prompt: "读取文件",
+  })
   assert.equal(agent.reply, "读到了 871")
   const status = await app.call("ListAgents", {})
   assert.equal(status[0].status, "done")
@@ -223,7 +233,10 @@ test("Skill · 载入并执行三种独立的流程，指令能传给模型", as
   })
   for (const skill of ["code-review", "verify", "simplify"]) {
     const result = await app.call("Skill", { skill })
-    assert.equal(result.instructions, readFileSync(join(ROOT, "rules", skill + ".md"), "utf8").trim())
+    assert.equal(
+      result.instructions,
+      readFileSync(join(ROOT, "rules", skill + ".md"), "utf8").trim()
+    )
     await app.turn("检查", skill)
     assert.ok(seen.at(-1).includes(result.instructions))
   }
@@ -311,6 +324,72 @@ test("公开网页实测 · WebFetch", { skip: process.env.ZSCODE_TEST_WEB !== "
   const { app } = engine(t)
   const response = await app.call("WebFetch", { url: "https://example.com/" })
   assert.match(response.untrustedText, /Example Domain/)
+})
+test("Bash、Monitor、清单、记忆和动态加载直接执行", async (t) => {
+  const { app } = engine(t)
+  const bash = await app.call("Bash", { command: "echo runtime-ok" })
+  assert.equal(bash.stdout, "runtime-ok")
+  const monitor = await app.call("Monitor", {
+    command: "echo monitor-output",
+    timeout_ms: 10000,
+    description: "后台测试",
+  })
+  await app.tasks.get(monitor.id).done
+  assert.equal(app.tasks.get(monitor.id).output, "monitor-output")
+  const item = await app.call("TaskCreate", { subject: "sample", description: "verify" })
+  await app.call("TaskUpdate", { taskId: item.id, owner: "review", status: "completed" })
+  assert.equal((await app.call("TaskGet", { taskId: item.id })).owner, "review")
+  const todos = [{ content: "检查", activeForm: "正在检查", status: "pending" }]
+  await app.call("TodoWrite", { todos })
+  assert.deepEqual((await app.call("TaskList", {})).todos, todos)
+  const search = await app.call("ToolSearch", { query: "select:TaskGet,Read" })
+  assert.deepEqual(search.matches.map((m) => m.name).sort(), ["Read", "TaskGet"])
+  await app.call("Memory", { action: "add", scope: "project", text: "使用明确类型" })
+  assert.equal((await app.call("Memory", { action: "list" }))[0].text, "使用明确类型")
+})
+test("MCP 子进程握手、服务分页、资源读取、异步调用和取回结果", async (t) => {
+  const { app, cfg } = engine(t)
+  cfg.settings.mcpServers = {
+    demo: { command: process.execPath, args: [join(ROOT, "tests", "mcp-fixture.mjs")] },
+  }
+  await app.initialize()
+  assert.ok(app.names.includes("mcp__demo__wait"))
+  const list = await app.call("ListMcpResourcesTool", {})
+  const read = await app.call("ReadMcpResourceTool", { uri: list[0].uri, server: "demo" })
+  assert.equal(read.contents[0].text, "first-note")
+  assert.equal((await app.call("mcp__demo__echo", { text: "test" })).content[0].text, "echo: test")
+  const task = await app.call("mcp__demo__wait", {})
+  const status = await app.call("McpTaskCheck", { task_id: task.task_id })
+  assert.equal(status.result.content[0].text, "wait completed")
+})
+test("真实 TypeScript 服务查找函数定义、引用、诊断与更新", async (t) => {
+  const { app, project } = engine(t)
+  const filePath = "语言测试.ts"
+  writeFileSync(
+    join(project, filePath),
+    "function triple(x:number){return x*3}\nconst a = triple(4)\nconst b: string = 123\n"
+  )
+  const pos = { filePath, line: 2, character: 13 }
+  const definition = await app.call("LSP", { ...pos, operation: "goToDefinition" })
+  assert.equal(definition[0].range.start.line, 0)
+  const refs = await app.call("LSP", { ...pos, operation: "findReferences" })
+  assert.ok(refs.some((r) => r.range.start.line === 1))
+  assert.match(JSON.stringify(await app.call("LSP", { ...pos, operation: "hover" })), /triple/)
+  assert.match(
+    JSON.stringify(await app.call("LSP", { filePath, operation: "documentSymbol" })),
+    /triple/
+  )
+  const errors = await app.call("LSP", { filePath, operation: "diagnostics" })
+  assert.ok(
+    errors.items.some((x) => x.code === 2322),
+    JSON.stringify(errors)
+  )
+  writeFileSync(
+    join(project, filePath),
+    "function triple(x:number){return x*3}\nconst a = triple(4)\nconst b: number = 123\n"
+  )
+  const fixed = await app.call("LSP", { filePath, operation: "diagnostics" })
+  assert.ok(!fixed.items.some((x) => x.code === 2322))
 })
 test("核对成功执行清单", () => {
   const missing = expected.filter((name) => !coverage.has(name))

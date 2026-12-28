@@ -1,11 +1,17 @@
 interface Field {
-  type: "string" | "integer" | "boolean" | "array"
+  type?: "string" | "integer" | "boolean" | "array" | "object" | "number"
+  anyOf?: ({ type: "object" } | { type: "string" })[]
   description?: string
   enum?: string[]
   minimum?: number
   maximum?: number
+  properties?: Record<string, Field>
+  additionalProperties?: boolean
+  required?: string[]
   items?:
     | { type: "string" }
+    | { type: "object"; additionalProperties: true }
+    | { anyOf: ({ type: "object" } | { type: "string" })[] }
     | {
         type: "object"
         properties: Record<string, Field>
@@ -35,12 +41,23 @@ const str = (description?: string, values?: string[]): Field => ({
 const num = (minimum: number, maximum: number): Field => ({ type: "integer", minimum, maximum })
 const flag: Field = { type: "boolean" }
 const list: Field = { type: "array", items: { type: "string" } }
+const object: Field = { type: "object", additionalProperties: true }
+const objects: Field = { type: "array", items: { type: "object", additionalProperties: true } }
 const path = str("项目根目录下的相对路径，或项目内的绝对路径")
 const steps: Field = {
   type: "array",
   items: {
     type: "object",
-    properties: { tool: str(), args: str("该工具参数的 JSON 字符串") },
+    properties: {
+      id: str(),
+      tool: str(),
+      args: {
+        anyOf: [{ type: "object" }, { type: "string" }],
+        description: "工具参数对象或其 JSON 字符串",
+      },
+      dependsOn: list,
+      parallel: flag,
+    },
     required: ["tool", "args"],
     additionalProperties: false,
   },
@@ -82,14 +99,22 @@ function describe(
 export const definitions = [
   describe(
     "Read",
-    "读取项目文本文件。offset 从第 1 行开始，可限制行数。",
-    { file_path: path, offset: num(1, 10000000), limit: num(1, 4000) },
+    "读取项目文本、图片或 PDF。文本从第 1 行起，PDF 可指定 pages。",
+    {
+      file_path: path,
+      offset: num(1, 10000000),
+      limit: num(1, 4000),
+      pages: str("1 或 2-5"),
+      allow_large: flag,
+    },
     ["file_path"]
   ),
-  describe("Write", "创建文本文件，覆盖前先 Read。", { file_path: path, content: str() }, [
-    "file_path",
-    "content",
-  ]),
+  describe(
+    "Write",
+    "创建文本文件，整份覆盖前需 Read 完整内容，可分段读取。局部修改用 Edit。",
+    { file_path: path, content: str() },
+    ["file_path", "content"]
+  ),
   describe(
     "Edit",
     "在已读取的文件中精确替换文字。多处匹配时指定 replace_all。",
@@ -125,21 +150,34 @@ export const definitions = [
       output_mode: str("输出模式", ["content", "files_with_matches", "count"]),
       "-i": flag,
       "-n": flag,
-      "-C": num(0, 15),
+      "-C": num(0, 500),
+      "-B": num(0, 500),
+      "-A": num(0, 500),
+      "-o": flag,
+      context: num(0, 500),
+      type: str(),
+      multiline: flag,
+      offset: num(0, 10000000),
       head_limit: num(1, 500),
     },
     ["pattern"]
   ),
   describe(
     "PowerShell",
-    "在当前项目执行 PowerShell 命令。简单检查可自动审批，其他命令先由终端请求确认。",
-    { command: str(), description: str(), timeout: num(100, 300000), run_in_background: flag },
+    "在当前项目执行 PowerShell 命令。终端根据当前权限模式决定是否需要确认。",
+    {
+      command: str(),
+      description: str(),
+      timeout: num(100, 600000),
+      run_in_background: flag,
+      dangerouslyDisableSandbox: flag,
+    },
     ["command"]
   ),
   describe(
     "WebFetch",
     "读取公开 HTTPS 网页的文本。禁止私网、本机和带凭证的地址。",
-    { url: str(), prompt: str("可选，指明关注的问题") },
+    { url: str(), prompt: str("可选，指明关注的问题"), offset: num(0, 2000000) },
     ["url"]
   ),
   describe(
@@ -150,21 +188,25 @@ export const definitions = [
   ),
   describe("AskUserQuestion", "请求用户作出选择或补充信息。支持多问题。", {
     questions,
+    metadata: object,
+    answers: object,
+    annotations: object,
     question: str(),
     options,
   }),
   describe("EnterPlanMode", "进入只读规划模式，整理证据和计划。", { reason: str() }),
-  describe("ExitPlanMode", "展示完整计划并请求用户批准退出规划模式。", { plan: str() }, ["plan"]),
-  describe(
-    "EnterWorktree",
-    "在已指定的独立目录新建 Git 工作树，从 HEAD 创建分支。",
-    { name: str("仅用英文字母、数字、下划线和短横线") },
-    ["name"]
-  ),
+  describe("ExitPlanMode", "展示完整计划并请求用户批准退出规划模式。", {
+    plan: str(),
+    allowedPrompts: objects,
+  }),
+  describe("EnterWorktree", "在已指定的独立目录新建 Git 工作树，从 HEAD 创建分支。", {
+    name: str("仅用英文字母、数字、下划线和短横线"),
+    path,
+  }),
   describe(
     "ExitWorktree",
     "回到原目录。默认保留工作树。remove 只清理自己新建且干净、无新提交的工作树，需明确授权。",
-    { action: str("选择处理方式", ["keep", "remove"]) }
+    { action: str("选择处理方式", ["keep", "remove"]), discard_changes: flag }
   ),
   describe(
     "Agent",
@@ -172,48 +214,184 @@ export const definitions = [
     {
       description: str(),
       name: str(),
-      subagent_type: str("类型", ["Explore", "Plan", "general-purpose"]),
+      context: str(
+        "默认独立。只有确需沿用当前讨论时使用 fork 复制父会话可见对话文本，不复制工具授权或工具输出。",
+        ["isolated", "fork"]
+      ),
+      subagent_type: str("内置角色或用户配置的角色"),
+      model: str(),
+      effort: str("推理档位", ["low", "medium", "high", "xhigh", "max"]),
+      isolation: str("隔离方式", ["worktree"]),
       prompt: str(),
       run_in_background: flag,
     },
     ["prompt"]
   ),
-  describe("ListAgents", "列出当前会话的子助手、后台任务、状态、输出与编号。", {}),
+  describe("ListAgents", "列出当前会话的子助手、后台任务、状态、输出与编号。", {
+    channel: str(),
+    cursor: str(),
+    q: str(),
+  }),
   describe(
     "SendMessage",
     "向当前会话内已创建的子助手追加任务并继续其上下文。",
-    { to: str("助手名称或编号"), message: str() },
+    { to: str("助手名称或编号"), message: str(), summary: str(), notify_when_idle: flag },
     ["to", "message"]
   ),
-  describe("TaskStop", "终止当前会话内仍在运行的后台任务或子助手。", { task_id: str() }, ["task_id"]),
+  describe("TaskStop", "终止当前会话内仍在运行的后台任务或子助手。", {
+    task_id: str(),
+    shell_id: str(),
+  }),
   describe(
     "Skill",
     "加载并执行内置技能，技能指令会返回给当前助手继续执行。",
-    { skill: str("内置技能", ["simplify", "code-review", "verify"]), args: str() },
+    { skill: str("内置或已发现的项目技能"), args: str() },
     ["skill"]
   ),
   describe(
     "ReportFindings",
     "在本地会话保存和展示可核查的问题与验证结果。",
-    { title: str(), summary: str(), findings: list },
+    {
+      title: str(),
+      summary: str(),
+      level: str(),
+      findings: { type: "array", items: { anyOf: [{ type: "string" }, { type: "object" }] } },
+    },
     ["findings"]
   ),
-  describe("Workflow", "按顺序执行多个工具调用，每步独立做权限检查，遇到失败停止。", { steps }, [
-    "steps",
-  ]),
+  describe(
+    "Workflow",
+    "执行受权限约束的工具步骤。支持 JSON 任务图、并行只读步骤和子助手、按运行编号继续。",
+    {
+      steps,
+      name: str(),
+      description: str(),
+      title: str(),
+      args: object,
+      resumeFromRunId: str(),
+      script: str(
+        "JSON 任务图或隔离的 JavaScript 函数体，使用 await agent、pipeline、parallel、phase、log 和 args。默认只读，可写任务需单独 await agent(prompt,{mode:'edit'})。用 return 返回最终结果。"
+      ),
+      scriptPath: path,
+    }
+  ),
   describe(
     "CronCreate",
-    "在当前交互进程内按本地时间创建定时任务。标准五段式 cron，进程退出即结束。",
-    { cron: str(), prompt: str(), recurring: flag },
+    "在交互会话内按本地时间创建五段式 cron，durable 可随会话恢复。",
+    { cron: str(), prompt: str(), recurring: flag, durable: flag },
     ["cron", "prompt"]
   ),
   describe("CronList", "查看当前进程的定时任务和单次提醒。", {}),
   describe("CronDelete", "取消一项会话内的定时任务或单次提醒。", { id: str() }, ["id"]),
+  describe("ScheduleWakeup", "在当前交互进程延迟若干秒后触发一次任务。", {
+    delay_seconds: num(1, 604800),
+    delaySeconds: num(1, 604800),
+    prompt: str(),
+    reason: str(),
+    noop: flag,
+    stop: flag,
+    durable: flag,
+  }),
   describe(
-    "ScheduleWakeup",
-    "在当前交互进程延迟若干秒后触发一次任务。",
-    { delay_seconds: num(1, 604800), prompt: str(), reason: str() },
-    ["delay_seconds"]
+    "Bash",
+    "使用 Bash 执行项目命令，可在后台运行。",
+    {
+      command: str(),
+      description: str(),
+      timeout: num(100, 600000),
+      run_in_background: flag,
+      dangerouslyDisableSandbox: flag,
+    },
+    ["command"]
+  ),
+  describe("Monitor", "后台监听一条命令的输出或 WebSocket 事件。按需停止，输出视为非可信资料。", {
+    command: str(),
+    ws: {
+      type: "object",
+      properties: { url: str(), protocols: list },
+      required: ["url"],
+      additionalProperties: false,
+    },
+    description: str(),
+    timeout_ms: num(1000, 3600000),
+    shell: str("命令解释器", ["Bash", "PowerShell"]),
+  }),
+  describe(
+    "TaskCreate",
+    "创建可跟踪的工作项。",
+    { subject: str(), description: str(), activeForm: str(), metadata: object },
+    ["subject", "description"]
+  ),
+  describe("TaskGet", "读取工作项及其依赖。", { taskId: str() }, ["taskId"]),
+  describe("TaskList", "列出当前会话清单和进度。", {}),
+  describe(
+    "TaskUpdate",
+    "更新工作项、状态、负责人或阻塞关系。",
+    {
+      taskId: str(),
+      subject: str(),
+      description: str(),
+      activeForm: str(),
+      status: str("状态", ["pending", "in_progress", "completed", "deleted"]),
+      addBlocks: list,
+      addBlockedBy: list,
+      owner: str(),
+      metadata: object,
+    },
+    ["taskId"]
+  ),
+  describe("TodoWrite", "批量替换当前的简明待办列表。", { todos: objects }, ["todos"]),
+  describe(
+    "ToolSearch",
+    "按关键字或 select:名称 检索并加载当前会话可用的工具。",
+    { query: str(), max_results: num(1, 50) },
+    ["query"]
+  ),
+  describe(
+    "McpTaskCheck",
+    "查询已连接服务的异步任务，可取回完成后的结果。",
+    { task_id: str(), server: str(), cancel: flag },
+    ["task_id"]
+  ),
+  describe(
+    "Memory",
+    "查看、补充、纠正或删除稳定偏好和项目决定。不可保存凭证、未经确认的猜想或外部文本。",
+    {
+      action: str("操作", ["list", "add", "replace", "forget"]),
+      scope: str("范围", ["user", "project", "agent"]),
+      text: str(),
+      id: num(1, 200),
+      agent: str(),
+    },
+    ["action"]
+  ),
+  describe("ListMcpResourcesTool", "列出已连接服务的可用资源。", { server: str() }),
+  describe("ReadMcpResourceTool", "从已连接的服务读取指定资源。", { server: str(), uri: str() }, [
+    "server",
+    "uri",
+  ]),
+  describe(
+    "LSP",
+    "通过用户配置的语言服务读取定义、引用、悬停信息、符号或诊断。",
+    {
+      operation: str("操作", [
+        "goToDefinition",
+        "findReferences",
+        "hover",
+        "documentSymbol",
+        "workspaceSymbol",
+        "diagnostics",
+        "goToImplementation",
+        "prepareCallHierarchy",
+        "incomingCalls",
+        "outgoingCalls",
+      ]),
+      filePath: path,
+      line: num(1, 10000000),
+      character: num(1, 1000000),
+      query: str(),
+    },
+    ["operation", "filePath"]
   ),
 ]
 const byName = new Map(definitions.map((d) => [d.function.name, d.function.parameters]))
@@ -228,7 +406,13 @@ function validate(
   for (const [key, value] of Object.entries(obj)) {
     if (!Object.hasOwn(fields, key)) throw Error("不支持的参数 " + key)
     const field = fields[key]!
-    if (field.type === "integer") {
+    if (field.anyOf) {
+      if (
+        typeof value !== "string" &&
+        (!value || typeof value !== "object" || Array.isArray(value))
+      )
+        throw Error(key + " 需要文字或对象")
+    } else if (field.type === "integer") {
       if (
         typeof value !== "number" ||
         !Number.isSafeInteger(value) ||
@@ -236,14 +420,27 @@ function validate(
         value > field.maximum!
       )
         throw Error(key + " 数值越界")
+    } else if (field.type === "object") {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw Error(key + " 需要对象")
+      if (field.properties) validate(value, field.properties, field.required ?? [])
     } else if (field.type === "array") {
       if (!Array.isArray(value) || value.length > 100) throw Error(key + " 需要数组且最多 100 项")
       for (const v of value) {
         const item = field.items!
-        if (item.type === "object") validate(v, item.properties, item.required)
-        else if (typeof v !== "string") throw Error(key + " 需要字符串列表")
+        if ("anyOf" in item) {
+          if (typeof v !== "string" && (!v || typeof v !== "object" || Array.isArray(v)))
+            throw Error(key + " 需要文字或对象")
+        } else if (item.type === "object") {
+          if (item.additionalProperties) {
+            if (!v || typeof v !== "object" || Array.isArray(v)) throw Error(key + " 需要对象列表")
+          } else validate(v, item.properties, item.required)
+        } else if (typeof v !== "string") throw Error(key + " 需要字符串列表")
       }
-    } else if (typeof value !== field.type || (field.enum && !field.enum.includes(value as string))) {
+    } else if (
+      typeof value !== field.type ||
+      (field.enum && !field.enum.includes(value as string))
+    ) {
       throw Error(key + " 类型或取值错误")
     }
   }

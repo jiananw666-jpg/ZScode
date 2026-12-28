@@ -9,18 +9,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [
-    ".gitattributes", ".gitignore", ".npmrc", "README.md", "ZScode.cmd",
+    ".gitattributes", ".gitignore", ".npmrc", "AGENTS.md", "README.md", "ZScode.cmd",
     "package.json", "package-lock.json", "tsconfig.json", "win-build.cmd", "win-cli.cmd",
 ]
 SOURCE = {
+    "assets": {".gz"},
     "src": {".ts"},
     "rules": {".md"},
     "tests": {".mjs"},
     "scripts": {".mjs", ".ps1", ".py"},
     "docs": {".md", ".json", ".png"},
 }
-PORTABLE = ["vendor/bin", "vendor/node", "vendor/licenses", "vendor/git",
-            "node_modules/@types/node", "node_modules/typescript", "node_modules/undici-types", "dist"]
+PORTABLE = [
+    "dist", "vendor/bin", "vendor/node", "vendor/licenses", "vendor/git",
+    "node_modules/@types/node", "node_modules/typescript", "node_modules/undici-types",
+    "node_modules/typescript-language-server", "node_modules/pdfjs-dist",
+    "node_modules/@napi-rs/canvas", "node_modules/@napi-rs/canvas-win32-x64-msvc",
+    "node_modules/quickjs-emscripten-core", "node_modules/@jitl/quickjs-ffi-types",
+    "node_modules/@jitl/quickjs-wasmfile-release-sync",
+]
 
 
 def regular(path):
@@ -41,18 +48,36 @@ def collect(portable):
             raise ValueError("Missing sources in " + name)
         files.extend(entries)
     if portable:
+        packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        expected = {p for p, spec in packages.items() if p and not spec.get("optional")}
+        if not expected.issubset(PORTABLE):
+            raise ValueError("Dependencies missing from packaging list " + str(expected.difference(PORTABLE)))
         for name in PORTABLE:
             directory = ROOT / name
             if not directory.is_dir() or directory.is_symlink() or directory.resolve() != directory:
                 raise ValueError("Invalid dependency " + name)
+            if name.startswith("node_modules/"):
+                spec = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+                if spec["version"] != packages[name]["version"] or name != "node_modules/" + spec["name"]:
+                    raise ValueError("Dependency mismatch " + name)
             for path in directory.rglob("*"):
                 if path.is_dir():
                     if path.resolve() != path:
                         raise ValueError("Unexpected directory link " + str(path))
                     continue
-                files.append(regular(path))
+                relative = regular(path)
+                if name == "dist" and (path.suffix != ".js" or not (ROOT / "src" / (path.stem + ".ts")).is_file()):
+                    raise ValueError("Unknown compiled file " + relative)
+                files.append(relative)
+        for src in (ROOT / "src").glob("*.ts"):
+            if "dist/" + src.stem + ".js" not in files:
+                raise ValueError("Build first " + src.name)
         for name in ("vendor/bin/rg.exe", "vendor/node/node.exe", "vendor/git/cmd/git.exe",
-                     "node_modules/typescript/bin/tsc", "dist/cli.js"):
+                     "node_modules/typescript/bin/tsc", "dist/cli.js",
+                     "node_modules/typescript-language-server/lib/cli.mjs",
+                     "node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node",
+                     "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+                     "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm"):
             if name not in files:
                 raise ValueError("Missing runtime file " + name)
     if len(set(x.casefold() for x in files)) != len(files):
@@ -78,7 +103,11 @@ def build(out, portable):
     names = collect(portable)
     with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as package:
         for name in names:
-            package.write(ROOT / name, "ZScode/" + name)
+            # Normalize file metadata so repeated builds from the same inputs have the same bytes.
+            entry = zipfile.ZipInfo("ZScode/" + name, date_time=(2020, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = (0o100755 if name.endswith((".exe", ".cmd", ".sh")) else 0o100644) << 16
+            package.writestr(entry, (ROOT / name).read_bytes(), zipfile.ZIP_DEFLATED, compresslevel=6)
     with zipfile.ZipFile(path) as package:
         if package.namelist() != ["ZScode/" + n for n in names]:
             raise ValueError("Invalid file list")
