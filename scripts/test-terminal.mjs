@@ -6,18 +6,37 @@ import { createHash } from "node:crypto"
 import { ROOT } from "../src/config.ts"
 import { fresh, fixture, call, reply } from "../tests/helpers.mjs"
 
-const { folder, project, dir, env } = fresh()
+const { folder, dir, env } = fresh()
 const has = (k) => process.argv.includes(k)
 let sub = 0,
   full = true,
   inspected = 0
-const server = await fixture((body) => {
+const server = await fixture(async (body) => {
   const sys = body.messages[0].content
   full &&= sys.includes(readFileSync(join(ROOT, "rules", "coding.md"), "utf8").trim())
   inspected++
   if (sys.includes("你是子助手")) return reply("子助手完成 " + ++sub)
   const message = body.messages.at(-1)
-  if (message.role === "tool") return reply("工具回传成功 " + message.content.slice(0, 200))
+  if (message.role === "tool") {
+    const previous = body.messages.filter((m) => m.role === "user").at(-1).content
+    if (previous === "看看这个项目怎么启动" && message.content.includes("npm run dev"))
+      return reply("在项目目录运行 `npm run dev`，然后打开 `http://localhost:5173`。")
+    const result = JSON.parse(message.content)
+    if (result.error) return reply("工具未执行成功。" + result.error)
+    if (previous === "运行" && result.exitCode === 0) return reply(result.stdout)
+    return reply("工具回传成功 " + message.content.slice(0, 200))
+  }
+  if (message.content === "你好") return reply("你好，我是恣肆。今天想从哪里开始？")
+  if (message.content === "看看这个项目怎么启动")
+    return reply(null, [call("Read", { file_path: "README.md" })])
+  if (message.content === "慢速") {
+    await new Promise((resolve) => setTimeout(resolve, 2400))
+    return reply("本次等待测试完成。")
+  }
+  if (message.content === "拒绝")
+    return reply(null, [call("PowerShell", { command: "Write-Output '确认一次' | Out-String" })])
+  if (message.content === "换行")
+    return reply("第一行\n第二行\n\n**下一步**\n- 运行 `npm test`\n- 检查输出")
   if (message.content === "询问")
     return reply(null, [
       call("AskUserQuestion", {
@@ -36,19 +55,20 @@ const server = await fixture((body) => {
   if (message.content === "搜索") return reply(null, [call("Grep", { pattern: "local-765" })])
   return reply("本地终端测试成功。这是模拟回复，未调用真实模型。")
 })
-const model = "deepseek-v4-pro"
+const model = has("flash") ? "deepseek-flash" : "deepseek-v4-pro"
 writeFileSync(
   join(dir, "settings.json"),
   JSON.stringify({
     baseURL: server.url,
     model,
     theme: has("light") ? "light" : "dark",
-    permissions: { defaultMode: has("auto") ? "auto" : "default" },
+    permissions: { defaultMode: has("manual") ? "default" : "auto" },
   })
 )
 const work = join(folder, "恣肆示例项目", "星月工作室", "笔记编辑器")
 mkdirSync(work, { recursive: true })
 writeFileSync(join(work, "readme.txt"), "local-765")
+writeFileSync(join(work, "README.md"), "运行 npm run dev，然后打开 http://localhost:5173。")
 if (!has("first")) {
   mkdirSync(join(dir, "trusted"))
   writeFileSync(join(dir, "trusted", createHash("sha256").update(work).digest("hex") + ".txt"), work)
