@@ -143,3 +143,116 @@ test("审查时真实拦截写请求，正常任务恢复原来的工具集", as
   assert.equal(existsSync(join(f.project, "forbidden.txt")), false)
   assert.equal(await engine.turn("继续"), "权限恢复")
 })
+
+test("自动审批执行项目编辑、实际 Git 查询、只读命令和显式 Node 单测，未弹确认", async (t) => {
+  const f = fresh(),
+    cfg = localConfig(f.dir, "http://127.0.0.1:1", "auto")
+  const requests = []
+  const app = new Engine(cfg, f.project, {
+    interactive: true,
+    events: {
+      confirm: async (kind, detail) => {
+        requests.push([kind, detail])
+        return false
+      },
+    },
+  })
+  t.after(() => app.close())
+  const { bin } = await import("../src/config.ts")
+  const { execute } = await import("../src/process.ts")
+  const init = await execute(bin.git, ["init", "-b", "main"], f.project, AbortSignal.timeout(15000))
+  assert.equal(init.exitCode, 0, init.stderr)
+  const value = "含空格的资料 hello.txt"
+  await app.call("Write", { file_path: value, content: "试读数据" })
+  await app.call("Read", { file_path: value })
+  await app.call("Edit", { file_path: value, old_string: "数据", new_string: "成功" })
+  const run = async (command) => (await app.call("PowerShell", { command })).stdout
+  assert.equal(await run('Get-Content -LiteralPath "' + value + '" -Raw'), "试读成功")
+  assert.equal(await run("Test-Path -Path '" + value + "'"), "True")
+  assert.match(await run("Get-ChildItem -File -Name"), /hello.txt/)
+  assert.match(await run("git status --short"), /\?\? /)
+  assert.equal(await run("git diff --stat"), "")
+  assert.match(await run("node --version"), /^v\d+/)
+  writeFileSync(
+    join(f.project, "check.test.mjs"),
+    'import test from "node:test"\nimport assert from "node:assert/strict"\ntest("AUTO_OK",()=>assert.equal(2+2,4))'
+  )
+  assert.equal(await run("node --check check.test.mjs"), "")
+  assert.match(await run("node --test check.test.mjs"), /AUTO_OK/)
+  assert.deepEqual(requests, [])
+})
+test("自动审批只接受清单中的单条命令，越界读、删除、联网、写重定向、拼接和未知脚本仍需确认", async (t) => {
+  const f = fresh(),
+    cfg = localConfig(f.dir, "http://127.0.0.1:1", "auto")
+  let count = 0
+  const app = new Engine(cfg, f.project, {
+    interactive: true,
+    events: {
+      confirm: async () => {
+        count++
+        return false
+      },
+    },
+  })
+  t.after(() => app.close())
+  const file = join(f.project, "keep.txt")
+  writeFileSync(file, "must stay")
+  const commands = [
+    "Remove-Item -LiteralPath keep.txt",
+    "Get-Content ../unrelated.txt",
+    "Get-Content .zscode/settings.json",
+    "Get-Content keep.txt | Out-File temp.txt",
+    "Write-Output hello > temp.txt",
+    "Get-Item keep.txt; Write-Output test",
+    "Get-ChildItem\nGet-Location",
+    "git push",
+    "git diff --stat --output=outside",
+    "git status -c custom",
+    "Get-Content $env:TEMP",
+    "Write-Output $(Get-Date)",
+    "node -e 123",
+    "node --test --import=./unknown",
+    "node --test ../bad.test.js",
+    "npm publish",
+    "Invoke-WebRequest https://example.org",
+    "Start-Process example -Verb RunAs",
+  ]
+  for (const command of commands)
+    await assert.rejects(app.call("PowerShell", { command }), /未授权/, command)
+  await assert.rejects(app.call("WebSearch", { query: "nothing sent" }), /未授权/)
+  await assert.rejects(app.call("WebFetch", { url: "https://example.org/" }), /未授权/)
+  assert.equal(count, commands.length + 2)
+  assert.equal(readFileSync(file, "utf8"), "must stay")
+  assert.equal(existsSync(join(f.project, "temp.txt")), false)
+})
+test("同一轮明确拒绝后不再追问，下一轮仍可重新决定，手动模式保持审批", async (t) => {
+  const f = fresh(),
+    cfg = localConfig(f.dir, "http://127.0.0.1:1", "default")
+  let asks = 0,
+    requests = 0
+  const app = new Engine(cfg, f.project, {
+    interactive: true,
+    events: {
+      confirm: async () => {
+        asks++
+        return false
+      },
+    },
+    complete: async ({ messages }) => {
+      if (++requests % 3 === 0) {
+        assert.match(messages.at(-1).content, /未授权/)
+        return reply("已停止")
+      }
+      return reply(null, [call("PowerShell", { command: "Write-Output hello" })])
+    },
+  })
+  t.after(() => app.close())
+  assert.equal(await app.turn("第一轮"), "已停止")
+  assert.equal(asks, 1)
+  assert.equal(await app.turn("第二轮"), "已停止")
+  assert.equal(asks, 2)
+  app.mode = "auto"
+  app.setPlan()
+  await assert.rejects(app.call("PowerShell", { command: "Get-Location" }), /不允许/)
+  assert.equal(asks, 2)
+})
