@@ -132,7 +132,7 @@ export const definitions = [
   ),
   describe(
     "PowerShell",
-    "在当前项目执行 PowerShell 命令。需要用户确认，不用于绕过权限。",
+    "在当前项目执行 PowerShell 命令。简单检查可自动审批，其他命令先由终端请求确认。",
     { command: str(), description: str(), timeout: num(100, 300000), run_in_background: flag },
     ["command"]
   ),

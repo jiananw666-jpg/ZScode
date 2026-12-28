@@ -13,7 +13,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve, delimiter } from "node:path"
 
 export const ROOT = resolve(import.meta.dirname, "..")
-export const VERSION = "3.0.0"
+export const VERSION = "3.0.1"
 export const official = "https://api.deepseek.com"
 export const windows = process.platform === "win32"
 function program(name: string, ...parts: string[]) {
@@ -138,11 +138,38 @@ export function endpoint(url: string) {
 }
 export function modelFor(base: string, model: string) {
   if (base !== official) return model
-  if (/^pro$/i.test(model)) return pro
-  if (/^flash$/i.test(model)) return defaultModel
+  if (/^(pro|deepseek-v4-pro)$/i.test(model)) return pro
+  if (/^(flash|deepseek-flash|deepseek-v4\.1-flash(?:-1214)?)$/i.test(model)) return defaultModel
   if (!/^deepseek-[\w.-]+$/i.test(model))
     throw Error("不支持的 DeepSeek 模型，请使用 " + defaultModel + " 或 " + pro)
   return model
+}
+
+export function modelLabel(model: string) {
+  if (model === defaultModel) return "DeepSeek Flash"
+  if (model === pro) return "DeepSeek V4 Pro"
+  return model
+}
+
+export function modelQuestion(text: string) {
+  if (text.length > 96 || /[\r\n]/.test(text.trim())) return false
+  const question = text
+    .trim()
+    .replace(/[。？?!！.]+$/u, "")
+    .trim()
+  if (
+    /^(?:what|which) (?:ai |language )?model (?:are you(?: using| running)?|is (?:active|this))$/i.test(
+      question
+    )
+  )
+    return true
+  const q = question
+    .replace(/[\s，,]/gu, "")
+    .replace(/^(?:请问|请告诉我|告诉我)/u, "")
+    .replace(/[呢呀啊吗]$/u, "")
+  return /^(?:你|本次会话|当前会话|我们|我)?(?:现在|目前|当前)?(?:正在)?(?:使用|用|运行)?的?(?:(?:大|语言)?模型(?:名称|名字|型号)?是?(?:什么|啥|哪个|哪一个|哪款)|是?(?:什么|啥|哪个|哪一个|哪款)(?:大|语言)?模型)$/u.test(
+    q
+  )
 }
 
 function init(file: string, value: string) {
@@ -161,7 +188,7 @@ export function loadConfig(overrides: { model?: string; settings?: string } = {}
   const defaults: Settings = {
     model: defaultModel,
     baseURL: official,
-    permissions: { defaultMode: "default" },
+    permissions: { defaultMode: "auto" },
     theme: "dark",
   }
   init(file, JSON.stringify(defaults, null, 2) + "\n")
@@ -175,7 +202,7 @@ export function loadConfig(overrides: { model?: string; settings?: string } = {}
   const selected = overrides.model || env.ZSCODE_MODEL || data.model || defaultModel
   if (typeof selected !== "string" || !/^[\w./:-]{1,110}$/.test(selected)) throw Error("模型名称无效")
   const model = modelFor(baseURL, selected)
-  const mode = data.permissions?.defaultMode ?? "default"
+  const mode = data.permissions?.defaultMode ?? "auto"
   if (!["default", "auto", "acceptEdits", "plan"].includes(mode)) throw Error("不支持的权限模式")
   const rulePath = join(dir, "coding-rules.md")
   init(rulePath, readFileSync(join(ROOT, "rules", "coding.md"), "utf8"))
@@ -222,5 +249,6 @@ export function skillText(name: string) {
 export function saveSetting(config: Config, patch: Partial<Settings>) {
   const file = join(config.dir, "settings.json")
   const data = readJSON<Settings>(file, {})
+  if (patch.permissions) patch.permissions = { ...data.permissions, ...patch.permissions }
   atomicWrite(file, JSON.stringify({ ...data, ...patch }, null, 2) + "\n")
 }

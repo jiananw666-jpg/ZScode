@@ -10,38 +10,18 @@ import {
   VERSION,
   availableSkills,
   defaultModel,
+  official,
+  pro,
   bin,
   type Config,
 } from "./config.ts"
-import { Terminal, modes, printable } from "./terminal.ts"
+import { listModels } from "./api.ts"
+import { commandHints, Terminal, modes, printable } from "./terminal.ts"
 import { Engine, errorText, type Options } from "./engine.ts"
 import { definitions } from "./schema.ts"
 import { execute } from "./process.ts"
 
-const commands = [
-  "/help",
-  "/clear",
-  "/resume",
-  "/model",
-  "/theme",
-  "/status",
-  "/config",
-  "/rules",
-  "/plan",
-  "/permissions",
-  "/tools",
-  "/skills",
-  "/agents",
-  "/tasks",
-  "/usage",
-  "/exit",
-  "/doctor",
-  "/diff",
-  "/compact",
-  "/cancel",
-  "/context",
-  ...availableSkills.map((x) => "/" + x),
-]
+const commands = Object.keys(commandHints)
 const help = `恣肆 ZScode  v${VERSION}
 
   ZScode                             打开当前项目
@@ -65,8 +45,8 @@ const help = `恣肆 ZScode  v${VERSION}
   /plan · /permissions · /tools · /skills · /agents · /tasks · /cancel
   /simplify · /code-review · /verify · /diff · /compact · /exit`
 const guide = `  恣肆  /  帮助
-  写下任务，按 Enter 发送。@文件名 引用文本，Tab 补全命令。
-  ↑ ↓ 历史     Esc 清空     Alt + Enter 换行     Ctrl + C 中断
+  Enter 发送   @ 引用文件   / 或 Ctrl + P 打开命令列表   Tab 补全
+  ↑ ↓ 选择或回看历史     Alt + Enter 换行     Esc 清空或中断
   /resume [编号]  继续对话      /clear         新建对话
   /model [名称]   切换模型      /theme [配色]  切换深浅色
   /rules          编码规范      /permissions   权限模式
@@ -200,6 +180,8 @@ async function doctor(config: Config) {
     version: VERSION,
     node: process.version,
     model: config.model,
+    permissions: config.mode,
+    theme: config.light ? "light" : "dark",
     origin: new URL(config.baseURL).origin,
     config: config.dir,
     rules: config.rules.length,
@@ -261,6 +243,7 @@ function skillPrompt(text: string) {
   return { prompt: text }
 }
 async function headless(args: Args, config: Config) {
+  if (config.mode === "auto" && !storedTrust(config, process.cwd()).ok) config.mode = "default"
   const json = args.format !== "text"
   const stream = args.format === "stream-json"
   const emit = (data: unknown) => stdout.write(JSON.stringify(data) + "\n")
@@ -320,37 +303,33 @@ async function headless(args: Args, config: Config) {
     await engine.close()
   }
 }
-function renderRecord(terminal: Terminal, app: Engine) {
+function renderRecord(term: Terminal, app: Engine) {
+  term.begin(true)
   const messages = app.record.messages
     .filter((m) => m.content && ["user", "assistant"].includes(m.role))
     .slice(-8)
-  terminal.line("  会话 " + app.record.id, "muted")
-  for (const m of messages) terminal.line((m.role === "user" ? "◆ " : "✦ ") + m.content!.slice(0, 3200))
+  term.line("  已恢复会话  " + (app.record.title || app.record.id), "muted")
+  term.line()
+  for (const msg of messages) {
+    if (msg.role === "user") term.user(msg.content!.slice(0, 3200))
+    else term.finishReply(msg.content!.slice(0, 3200))
+  }
 }
 async function interactive(args: Args, config: Config) {
   let term: Terminal,
-    streaming = false,
     activity = false
   const app = new Engine(config, process.cwd(), {
     ...args.opts,
     interactive: true,
     events: {
-      text: (part) => {
-        if (!streaming) {
-          term.print("\n✦ ", "ice")
-          streaming = true
-        }
-        term.print(part)
-      },
+      text: (part) => term.append(part),
       event: (e) => {
-        if (e.type === "tool_start") {
-          if (streaming) {
-            term.line()
-            streaming = false
-          }
-          term.line("  · " + (e.actor ? "子助手  " : "") + String(e.name), "gold")
+        if (e.background) return
+        if (e.type === "tool_start") term.tool(String(e.name), String(e.file ?? ""), !!e.actor)
+        if (e.type === "tool_end") {
+          if (!e.ok) term.line("   " + String(e.name) + " 未完成", "red")
+          if (!e.actor && app.busy) term.thinking()
         }
-        if (e.type === "tool_end" && !e.ok) term.line("  · " + String(e.name) + " 未完成", "red")
         if (e.type === "findings")
           term.line("  " + String(e.title) + "\n" + (e.findings as string[]).join("\n"), "ice")
       },
@@ -360,29 +339,23 @@ async function interactive(args: Args, config: Config) {
   })
   term = new Terminal(
     config,
-    app.root,
+    () => app.root,
     () => app.mode,
     commands,
     () => app.cancel()
   )
   let waiting: string[] = [],
-    lastModel = config.model,
     taskTimer: NodeJS.Timeout | undefined
-  const status = () =>
-    term.line(
-      "  " +
-        config.model +
-        "  ·  " +
-        modes[app.mode] +
-        "  ·  " +
-        app.root +
-        "\n  可用工具 " +
-        app.names.length +
-        " 个  ·  完整编码规范 " +
-        config.rules.length +
-        " 字",
-      "muted"
-    )
+  function status() {
+    term.section("当前会话", [
+      ["模型", config.model],
+      ["审批", modes[app.mode]],
+      ["目录", app.root],
+      ["工具", app.names.length + " 个可用"],
+      ["规范", "全文启用 · " + config.rules.length + " 字"],
+      ["设置", args.settings || join(config.dir, "settings.json")],
+    ])
+  }
   async function command(value: string) {
     const [name = "", ...rest] = value.trim().split(/\s+/)
     const arg = rest.join(" ")
@@ -395,7 +368,12 @@ async function interactive(args: Args, config: Config) {
         term.line(guide, "ice")
         break
       case "/tools":
-        term.line("  " + app.names.join("  "))
+        term.section(
+          "可用工具 · " + app.names.length,
+          definitions
+            .filter((d) => app.names.includes(d.function.name))
+            .map((d) => [d.function.name, d.function.description.split("。")[0]!])
+        )
         break
       case "/skills":
         term.line("  /simplify  精简代码    /code-review  代码审查    /verify  实测验证")
@@ -403,7 +381,6 @@ async function interactive(args: Args, config: Config) {
       case "/config":
       case "/status":
         status()
-        term.line("  " + (args.settings || join(config.dir, "settings.json")))
         break
       case "/rules":
         term.line(join(config.dir, "coding-rules.md") + "\n" + config.rules)
@@ -420,21 +397,28 @@ async function interactive(args: Args, config: Config) {
         break
       case "/permissions":
         if (!arg) {
-          term.line(
-            "  当前 " + modes[app.mode] + "。输入 /permissions default 或 /permissions acceptEdits"
-          )
+          term.section("审批方式 · " + modes[app.mode], [
+            ["/permissions auto", "自动审批项目编辑和常规检查"],
+            ["/permissions default", "编辑和命令均需确认"],
+            ["/permissions acceptEdits", "只自动接受项目内编辑"],
+          ])
           break
         }
-        if (arg !== "default" && arg !== "acceptEdits") throw Error("仅允许 default、acceptEdits")
+        if (arg !== "auto" && arg !== "default" && arg !== "acceptEdits")
+          throw Error("请选择 auto、default 或 acceptEdits")
         if (app.plan) throw Error("请先用 /plan 退出规划模式")
-        if (arg === "default" || (await term.approve("权限", "本次会话允许直接编辑项目内文件")))
-          app.mode = arg
-        status()
+        if (!args.settings) saveSetting(config, { permissions: { defaultMode: arg } })
+        app.mode = config.mode = arg
+        term.line(
+          "  已切换为" + modes[app.mode] + (args.settings ? "，仅在本次会话生效。" : "。"),
+          "accent"
+        )
+        term.line()
         break
       case "/plan":
         if (app.plan) await app.call("ExitPlanMode", { plan: "结束只读规划，恢复之前的权限" })
         else await app.call("EnterPlanMode", {})
-        status()
+        term.line("  已切换为" + modes[app.mode] + "。", "accent")
         break
       case "/resume": {
         if (arg) {
@@ -448,8 +432,14 @@ async function interactive(args: Args, config: Config) {
           term.line("当前项目还没有新会话。旧版文本可用 /resume 加会话编号恢复。")
           break
         }
-        items.forEach((item, i) =>
-          term.line("  " + (i + 1) + "  " + item.updated?.slice(0, 16) + "  " + item.title)
+        term.section(
+          "继续会话",
+          items.map((item, i) => [
+            String(i + 1).padStart(2, " ") +
+              "  " +
+              (item.updated ? new Date(item.updated).toLocaleString("sv-SE").slice(5, 16) : ""),
+            item.title || "无标题",
+          ])
         )
         const key = (await term.input("选择编号，回车返回  "))?.trim()
         if (key) {
@@ -464,18 +454,36 @@ async function interactive(args: Args, config: Config) {
       case "/clear":
         await app.reset()
         waiting = []
-        term.line("已新建会话。")
+        term.begin(true)
+        term.line("  已新建会话。", "muted")
+        term.line()
         break
       case "/model": {
         if (!arg) {
-          term.line("当前模型 " + lastModel + "。可用 /model flash 或 /model pro")
+          const info: [string, string][] = [["当前", config.model]]
+          if (config.baseURL === official)
+            info.push(["/model flash", defaultModel], ["/model pro", pro])
+          else info.push(["/model 名称", "使用当前接口提供的模型标识"])
+          term.section("会话模型", info)
           break
         }
         if (!/^[\w./:-]{1,110}$/.test(arg)) throw Error("模型名称无效")
         const next = modelFor(config.baseURL, arg)
+        if (
+          config.baseURL === official &&
+          ![defaultModel, pro, "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"].includes(next)
+        ) {
+          const models = await listModels(
+            config,
+            AbortSignal.any([app.signal, AbortSignal.timeout(9000)])
+          )
+          if (!models.includes(next))
+            throw Error("服务未列出该模型。保留当前选择，可用 /model flash 或 /model pro。")
+        }
         if (!args.settings) saveSetting(config, { model: next })
-        config.model = lastModel = next
-        status()
+        app.changeModel(next)
+        term.line("  " + app.modelInfo, "accent")
+        term.line()
         break
       }
       case "/theme": {
@@ -497,7 +505,12 @@ async function interactive(args: Args, config: Config) {
       }
       case "/tasks":
       case "/agents":
-        term.line(JSON.stringify({ tasks: app.tasks.list(), scheduled: app.scheduler.list() }, null, 2))
+        if (!app.tasks.list().length && !app.scheduler.list().length)
+          term.line("  当前没有后台任务。", "muted")
+        else
+          term.line(
+            JSON.stringify({ tasks: app.tasks.list(), scheduled: app.scheduler.list() }, null, 2)
+          )
         break
       case "/cancel": {
         if (!arg) throw Error("请指定任务编号")
@@ -512,10 +525,7 @@ async function interactive(args: Args, config: Config) {
           break
         }
         await app.summarize()
-        if (streaming) {
-          term.line()
-          streaming = false
-        }
+        term.finishReply()
         term.line(
           args.opts.persist === false ? "已在内存中压缩对话。" : "摘要已写入新会话，原对话已保留。"
         )
@@ -533,7 +543,11 @@ async function interactive(args: Args, config: Config) {
     if (!trust.ok && !app.options.restricted) {
       const yes = await term.approve(
         "确认工作目录",
-        app.root + "\n信任此目录后，恣肆可以按权限读取、编辑项目文件。"
+        app.root +
+          "\n" +
+          (app.mode === "auto"
+            ? "信任后可自动读写项目文件、运行常用查询和指定的 Node 测试。其他命令会单独询问。"
+            : "信任此目录后，恣肆可以按权限读取、编辑项目文件。")
       )
       if (!yes) {
         term.line("已退出，未读取项目。")
@@ -557,48 +571,36 @@ async function interactive(args: Args, config: Config) {
     let initial = args.prompt
     for (;;) {
       const value =
-        initial || waiting.shift() || (await term.input("◆ ", "输入任务，或用 @ 引用文件", true))
+        initial || waiting.shift() || (await term.input("❯ ", "输入消息，/ 查看命令，@ 引用文件", true))
       initial = ""
       if (value === null) break
       const text = value.trim()
       if (!text) continue
       activity = true
       try {
+        if (!["/exit", "/quit", "/clear"].includes(text)) term.begin()
         if (text.startsWith("/") || text === "?") {
           const result = await command(text)
           if (result === "stop") break
           if (result === "done") continue
         }
         const request = skillPrompt(text)
+        term.user(text)
         const expanded = await expand(request.prompt, app)
-        term.line("◆ " + text, "red")
-        const before = Date.now()
-        term.line("  · " + config.model + "  ·  Ctrl + C 中断", "muted")
+        term.thinking()
         const answer = await app.turn(expanded, request.skill)
-        if (!streaming) term.line("✦ " + answer, "ice")
-        else term.line()
-        term.line(
-          "\n  · 用时 " +
-            ((Date.now() - before) / 1000).toFixed(1) +
-            " 秒   ·   " +
-            modes[app.mode] +
-            "\n",
-          "muted"
-        )
+        term.finishReply(answer)
       } catch (e) {
-        term.line(
-          "\n  " + (e instanceof Error && e.name === "AbortError" ? "已中断" : errorText(e)) + "\n",
-          "red"
-        )
+        term.warn(e instanceof Error && e.name === "AbortError" ? "已中断" : errorText(e))
       } finally {
         activity = false
-        streaming = false
+        term.stopThinking()
       }
     }
     if (app.worktrees.current) term.line("已保留工作树 " + app.worktrees.current.target, "gold")
     if (app.record.messages.length && args.opts.persist !== false)
-      term.line("  继续会话  ZScode --resume " + app.record.id, "muted")
-    term.line("下次见。", "ice")
+      term.line("  继续对话  ZScode --resume " + app.record.id, "muted")
+    else term.line("  已退出恣肆。", "muted")
   } finally {
     clearInterval(taskTimer)
     await app.close()

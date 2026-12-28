@@ -51,6 +51,21 @@ const portrait = [
   "   kk  khHHhhrRrkrRrhhHHhk  kk   ",
 ]
 
+const icon = [
+  "  k      k  ",
+  " kHk    kHk ",
+  " kHpkggkpHk ",
+  "  kRrRRrRk  ",
+  " khhhrhhyyk ",
+  " khhHhhHhhk ",
+  "khhsssssshhk",
+  "khssbssbsshk",
+  "khppsssspphk",
+  " khssbbsshk ",
+  " khkcssckhk ",
+  "  kHRrrRHk  ",
+]
+
 const mini = [
   "    kk         kk    ",
   "   kHpk       kpHk   ",
@@ -87,6 +102,10 @@ export interface PixelRun {
   text: string
   fg: string | undefined
   bg: string | undefined
+}
+
+export function rabbitIcon() {
+  return pixelRows(icon.map((line) => [...line]))
 }
 
 export function rabbitRows(small: boolean, pose: Pose): PixelRun[][] {
@@ -127,6 +146,9 @@ export function rabbitRows(small: boolean, pose: Pose): PixelRun[][] {
     set(3, 1, "y")
     set(small ? 5 : 7, small ? 6 : 11, "W")
   }
+  return pixelRows(grid)
+}
+function pixelRows(grid: string[][]) {
   const lines: PixelRun[][] = []
   for (let y = 0; y < grid.length; y += 2) {
     const line: PixelRun[] = []

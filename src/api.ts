@@ -64,7 +64,10 @@ async function request(url: string, token: string | undefined, signal: AbortSign
     const code = response.status
     await response.body?.cancel()
     const hints: Record<number, string> = {
-      400: "请检查模型和参数",
+      400:
+        url === official + "/chat/completions"
+          ? "请用 /model 查看模型，或用 /model flash 切换后重试。若仍出错，请检查请求参数"
+          : "请检查模型和参数",
       401: "鉴权失败，请检查独立密钥",
       402: "账户额度不足",
       403: "当前账户未获准调用",
