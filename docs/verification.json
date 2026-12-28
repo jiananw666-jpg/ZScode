@@ -1,0 +1,148 @@
+{
+  "version": "3.0.0",
+  "platform": "Windows x64",
+  "runtime": "Node.js 24.14.0",
+  "source": "scripts/verify.ps1 -WorktreeRoot <approved-folder> -Web",
+  "successful": [
+    "Agent",
+    "AskUserQuestion",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitPlanMode",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "NotebookEdit",
+    "PowerShell",
+    "Read",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Skill",
+    "TaskStop",
+    "WebFetch",
+    "WebSearch",
+    "Workflow",
+    "Write"
+  ],
+  "notIncluded": [],
+  "cases": [
+    "从上级启动时排除用户配置及私人目录，公开项目仍可搜索",
+    "摘要只收文字，模型返回工具请求也不会执行，旧会话与规划权限不变",
+    "确认期间内容变化时停止，不覆盖外部写入",
+    "后台子助手只读，运行中拒绝重复派发，支持停止和状态查询",
+    "退出切换会话时清空会话内的计时记录，切换工作树前拦截未完任务",
+    "审查时真实拦截写请求，正常任务恢复原来的工具集",
+    "全新目录启动，便携版在最小系统路径下正常运行",
+    "多次启动保留偏好、凭证、历史与自定义规范，支持两个模型简称",
+    "交互流式输出与工具参数增量，多轮真实调用，规则全文逐次发送",
+    "隔离用户目录、项目配置与环境，拒绝越权参数，原账号和旧规范不进入请求",
+    "拒绝向自定义端点转发 DeepSeek 私有凭证",
+    "权限白名单、只读规划和受限模式生效，模型不能越权创建文件",
+    "旧版恣肆记录按项目和会话 ID 显式恢复，只导入文本",
+    "笑眼像素版 · 8 帧、暗色浅色、窄窗口和无色终端",
+    "损坏的设置明确报错，旧文件保持不变",
+    "工具注册表与 25 项验收清单一一对应",
+    "Read, Write, Edit · 实际创建并回读中文与换行，拒绝并发覆盖",
+    "NotebookEdit · 增改删单元，移除失效输出并保留元数据",
+    "Glob, Grep · 实际调用包内 rg，命中中文文件和行号，排除私密文件",
+    "PowerShell · 执行本机命令及非零退出，不向子进程传递服务凭证",
+    "TaskStop · 终止仍在运行的 PowerShell，延迟标志不会写入",
+    "AskUserQuestion, EnterPlanMode, ExitPlanMode · 询问、拒绝与确认后恢复",
+    "EnterWorktree, ExitWorktree · 真 Git 隔离工作树，拒绝清理脏目录，再清理本人生成的干净副本",
+    "Agent, SendMessage, ListAgents · 独立子会话实际调用 Read 并按编号追问",
+    "Skill · 载入并执行三种独立的流程，指令能传给模型",
+    "Workflow, ReportFindings · 串行执行、遇错停止、落盘回读",
+    "CronCreate, CronList, CronDelete, ScheduleWakeup · 时钟推进、触发去重、取消和到期",
+    "WebSearch · HTTP 实际发收隔离测试服务和域名过滤",
+    "WebFetch · 拒绝本机、明文和私网地址",
+    "拒绝路径越界、冒名覆盖和被禁工具，包括工作流内的调用",
+    "公开网页实测 · WebFetch",
+    "核对成功执行清单"
+  ],
+  "liveSample": {
+    "source": "scripts/live-smoke.mjs --agent --web --chat",
+    "model": "deepseek-v4-pro",
+    "result": {
+      "child": true,
+      "list": true,
+      "followup": true,
+      "web": true,
+      "main": true
+    },
+    "calls": [
+      {
+        "name": "Read",
+        "ok": true,
+        "child": true
+      },
+      {
+        "name": "Agent",
+        "ok": true,
+        "child": false
+      },
+      {
+        "name": "ListAgents",
+        "ok": true,
+        "child": false
+      },
+      {
+        "name": "SendMessage",
+        "ok": true,
+        "child": false
+      },
+      {
+        "name": "WebSearch",
+        "ok": true,
+        "child": false
+      },
+      {
+        "name": "WebFetch",
+        "ok": true,
+        "child": false
+      },
+      {
+        "name": "Grep",
+        "ok": true,
+        "child": false
+      }
+    ],
+    "replies": [
+      {
+        "model": "deepseek-v4-pro",
+        "input": 1612,
+        "output": 44,
+        "full": true
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "input": 1697,
+        "output": 7,
+        "full": true
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "input": 1720,
+        "output": 2,
+        "full": true
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "input": 1869,
+        "output": 78,
+        "full": true
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "input": 1980,
+        "output": 7,
+        "full": true
+      }
+    ]
+  }
+}
