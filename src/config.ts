@@ -13,7 +13,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve, delimiter } from "node:path"
 
 export const ROOT = resolve(import.meta.dirname, "..")
-export const VERSION = "4.0.0"
+export const VERSION = "4.0.1"
 export const official = "https://api.deepseek.com"
 export const windows = process.platform === "win32"
 function program(name: string, ...parts: string[]) {
