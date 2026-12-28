@@ -45,6 +45,10 @@ const server = await fixture(async ({ messages }) => {
   }
   if (last.content.includes("请先安装依赖")) return reply("引用成功，第一步是安装依赖。")
   if (last.content === "你好") return reply("你好，我是恣肆。今天想从哪里开始？")
+  if (last.content === "怎么验证中文输入？")
+    return reply(
+      "先在编辑器里新建一篇笔记，输入一段带标点的中文，按 Ctrl+S 保存。关闭笔记再打开，检查中文、换行和标点是否都保留了。"
+    )
   if (last.content.includes("启动")) return reply(null, [call("Read", { file_path: "README.md" })])
   if (last.content === "慢速") await new Promise((resolve) => setTimeout(resolve, 3000))
   if (last.content === "审批")
@@ -64,11 +68,14 @@ try {
   if (!flag("plain")) delete env.NO_COLOR
   Object.assign(env, {
     TERM: "xterm-256color",
-    WT_SESSION: "ui-fixture",
     ZSCODE_API_KEY: "test-storage-only",
     ZSCODE_MOTION: flag("still") ? "0" : "1",
   })
-  if (flag("sixel")) env.ZSCODE_ART = "sixel"
+  if (process.env.WT_SESSION) env.WT_SESSION = "ui-fixture"
+  for (const key of ["TERM_PROGRAM", "VSCODE_PID", "TMUX", "STY", "ZSCODE_ART"])
+    if (process.env[key]) env[key] = process.env[key]
+  if (flag("text")) env.ZSCODE_ART = "text"
+  else if (flag("sixel")) env.ZSCODE_ART = "sixel"
   const options = flag("denied") ? ["--disallowedTools", "Read"] : []
   const child = spawn(
     process.execPath,
